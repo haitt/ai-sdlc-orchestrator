@@ -5,35 +5,35 @@
   "models": {
     "opus": {
       "label": "opus",
-      "cli_model": "claude-opus-4-6",
+      "cli_model": "opus",
       "color": "#a78bfa",
       "input_per_1m": 15.0,
       "output_per_1m": 75.0
     },
     "sonnet": {
       "label": "sonnet",
-      "cli_model": "claude-sonnet-4-6",
+      "cli_model": "sonnet",
       "color": "#d9a066",
       "input_per_1m": 3.0,
       "output_per_1m": 15.0
     },
     "haiku": {
       "label": "haiku",
-      "cli_model": "claude-haiku-4-5",
+      "cli_model": "haiku",
       "color": "#58a6ff",
       "input_per_1m": 0.8,
       "output_per_1m": 4.0
     },
     "mythos": {
       "label": "mythos",
-      "cli_model": "claude-opus-4-6",
+      "cli_model": "opus",
       "color": "#f472b6",
       "input_per_1m": 15.0,
       "output_per_1m": 75.0
     },
     "claude": {
       "label": "claude",
-      "cli_model": "claude-sonnet-4-6",
+      "cli_model": "sonnet",
       "color": "#e58c5a",
       "input_per_1m": 3.0,
       "output_per_1m": 15.0
@@ -72,6 +72,8 @@
       "code_badge": "SONNET · code",
       "model": "opus",
       "code_model": "sonnet",
+      "tier": "plan",
+      "code_tier": "code",
       "type": "orchestrator",
       "allowed_tools": ["Read", "Grep", "Glob", "Agent", "Task"],
       "next": ["explore", "plan_md"]
@@ -82,6 +84,7 @@
       "subtitle": "explores code, read-only",
       "badge": "haiku *",
       "model": "haiku",
+      "tier": "explore",
       "type": "agent",
       "read_only": true,
       "allowed_tools": ["Read", "Grep", "Glob"],
@@ -104,6 +107,7 @@
       "subtitle": "codes task 1",
       "badge": "sonnet",
       "model": "sonnet",
+      "tier": "code",
       "type": "worktree_agent",
       "worktree_branch": "agent/task-1",
       "allowed_tools": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"],
@@ -115,6 +119,7 @@
       "subtitle": "codes task 2",
       "badge": "sonnet",
       "model": "sonnet",
+      "tier": "code",
       "type": "worktree_agent",
       "worktree_branch": "agent/task-2",
       "allowed_tools": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"],
@@ -126,6 +131,7 @@
       "subtitle": "fresh context, report only",
       "badge": "inherit",
       "model": "sonnet",
+      "tier": "code",
       "type": "verifier",
       "fresh_context": true,
       "report_only": true,
@@ -139,6 +145,7 @@
       "subtitle": "same passes on every PR",
       "badge": "Claude",
       "model": "claude",
+      "tier": "review",
       "type": "agent",
       "read_only": true,
       "next": ["production_gate"]
@@ -149,6 +156,7 @@
       "subtitle": "scheduled scans",
       "badge": "Mythos 5",
       "model": "mythos",
+      "tier": "review",
       "type": "agent",
       "read_only": true,
       "next": ["production_gate"]
@@ -185,6 +193,7 @@
       "subtitle": "claude -p · diagnose",
       "badge": "Claude",
       "model": "claude",
+      "tier": "code",
       "type": "headless_agent",
       "next": ["human_intent"]
     }

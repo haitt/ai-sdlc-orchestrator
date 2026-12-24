@@ -21,21 +21,19 @@ Thứ tự: P0 → P1 → P2 (Claude chạy thật) → P3 (Gemini chạy thật
 
 **Xong khi:** test cũ pass, có test cho merge settings và cho POST khác origin bị từ chối.
 
-## P1. Lớp provider, và thử nghiệm `agy`
+## P1. Lớp provider, và thử nghiệm `agy` (xong 2026-12-24)
 
-- [ ] Tạo `orchestrator/providers/`: `base.py`, `claude.py`, `antigravity.py`.
+- [x] Tạo `orchestrator/providers/`: `base.py`, `claude.py`, `antigravity.py`.
   - Giao diện chung: kiểm tra cài đặt và đăng nhập, liệt kê model, chạy một bước (prompt, cwd, model, quyền, JSON schema, timeout), huỷ.
   - Event chuẩn hoá: `text`, `tool_call`, `tool_result`, `usage`, `permission_denied`, `result`.
-- [ ] `workflow.json`: node chỉ khai báo tier (`plan`, `code`, `explore`, `review`), mỗi provider map tier sang model.
+- [x] `workflow.json`: node chỉ khai báo tier (`plan`, `code`, `explore`, `review`), mỗi provider map tier sang model.
   - Claude: dùng alias `opus`, `sonnet`, `haiku` thay cho ID cũ.
   - Gemini: lấy danh sách từ `agy models`, không gán cứng.
-- [ ] Thử nghiệm `agy` trong repo nháp, ghi lại output làm fixture:
-  - Ghi file và chạy shell ở chế độ `-p` cần cấu hình quyền gì.
-  - Bị từ chối quyền thì hiện ra thế nào (tài liệu nói vẫn exit 0, chỉ báo ở stderr).
-  - `agy -p` chạy trong worktree có ghi đúng vào worktree không.
-  - Hooks có chạy trong chế độ `-p` không, tên tool thật là gì.
-
-Đã xác nhận bằng một lần chạy thử: `agy -p --output-format stream-json` trả về `init`, `step_update`, `result`, có token usage, và chạy đúng theo thư mục hiện tại. Riêng câu trả lời "OK" đã tốn khoảng 13.000 input token.
+- [x] Thử nghiệm `agy` trong repo nháp, ghi lại output làm fixture (`tests/fixtures/`):
+  - **Quyền ghi file & shell ở `-p`:** mặc định `permission_mode` là `request-review`, nên `write_file` bị auto-deny. Cần truyền `--settings '{"permissions":{"allow":["write_file(*)","run_command(*)"]}}'` (không cần `--dangerously-skip-permissions`).
+  - **Khi bị từ chối quyền:** process vẫn exit `0`; `step_update` báo `state: "ERROR"` với `error.type: "TOOL_ERROR"`, `result` có `status: "SUCCESS"`, `response: ""` và `denied_actions: [{"action": "write_file", "display_name": "Edit"}]`, còn `stderr` in cảnh báo auto-denied.
+  - **Chạy trong worktree:** `agy -p` với `cwd` trỏ vào worktree ghi file và chạy shell đúng trong worktree (`init.cwd` và `workspacePaths` khớp worktree), không chạm vào repo gốc.
+  - **Hooks ở `-p`:** `.agents/hooks.json` (`PreToolUse`, `PostToolUse`) chạy bình thường ở chế độ `-p`, payload dùng camelCase (`hookEventName`, `toolCall.name`, `toolCall.args`); tên tool thật là `write_file` (khác với `write_to_file` trong `init.tools`) và `run_command`.
 
 **Xong khi:** hai adapter parse đúng fixture trong unit test, và 4 câu hỏi trên có câu trả lời.
 

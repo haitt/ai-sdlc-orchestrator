@@ -165,7 +165,7 @@ class PipelineRunner:
             raise RuntimeError("Claude Code CLI binary (`claude`) not found in PATH.")
 
         model_info = self.workflow.get("models", {}).get(model_key, {})
-        cli_model = model_info.get("cli_model") or "claude-sonnet-4-6"
+        cli_model = model_info.get("cli_model") or "sonnet"
 
         cmd = [
             claude_bin,
