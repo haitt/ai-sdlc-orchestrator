@@ -47,6 +47,13 @@
         <span id="gateBannerText">Waiting for approval...</span>
       </div>
       <div class="gate-banner-actions">
+        <div class="gate-provider-switch" id="gateProviderSwitch" title="Switch provider for upcoming steps (only allowed at a gate)">
+          <select id="gateProviderSelect" class="gate-select">
+            <option value="claude">Claude</option>
+            <option value="antigravity">Gemini (agy)</option>
+          </select>
+          <button class="btn btn-sm btn-ghost" id="btnSwitchProvider">Switch</button>
+        </div>
         <input type="text" id="gateBannerNote" class="gate-input" placeholder="Optional note or feedback..." />
         <button class="btn btn-approve" id="btnBannerApprove">✓ Approve</button>
         <button class="btn btn-reject" id="btnBannerReject">✕ Request Changes</button>
@@ -139,10 +146,27 @@
           <span>Execution Mode</span>
           <select id="inputRunMode">
             <option value="simulation">Simulation / Dry-Run (Real gates, real worktrees, real monitor script, 0 LLM cost)</option>
-            <option value="claude_cli">Claude Code Live (real agents on a `run/&lt;id&gt;` branch, uses your Claude quota)</option>
+            <option value="live">Live Mode (real agents on a `run/&lt;id&gt;` branch)</option>
           </select>
-          <small class="hint" id="claudeCliHint">Checking Claude CLI availability...</small>
+          <small class="hint" id="claudeCliHint">Checking providers...</small>
         </label>
+        <div class="field">
+          <span>Primary Provider</span>
+          <div class="provider-cards" id="providerCards"></div>
+        </div>
+        <div class="field">
+          <span>Model per Tier</span>
+          <div class="tier-grid">
+            <label><span>plan</span><select id="tierModelPlan"></select></label>
+            <label><span>code</span><select id="tierModelCode"></select></label>
+            <label><span>explore</span><select id="tierModelExplore"></select></label>
+            <label><span>review</span><select id="tierModelReview"></select></label>
+          </div>
+        </div>
+        <details class="field overrides-box">
+          <summary>Node Overrides (optional — e.g. Claude codes, Gemini reviews)</summary>
+          <div class="override-grid" id="nodeOverridesGrid"></div>
+        </details>
         <label class="field">
           <span>Test Command (Live mode, required)</span>
           <input type="text" id="inputTestCommand" placeholder="python3 -m unittest discover -s tests" />

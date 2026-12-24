@@ -116,6 +116,34 @@ class StateStore:
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._migrate(conn)
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        """Add new columns to existing SQLite tables without losing data."""
+        migrations = {
+            "runs": [
+                ("provider", "TEXT DEFAULT 'claude'"),
+                ("tier_models_json", "TEXT DEFAULT '{}'"),
+                ("node_overrides_json", "TEXT DEFAULT '{}'"),
+                ("token_budget", "INTEGER DEFAULT 1000000"),
+                ("test_command", "TEXT DEFAULT ''"),
+                ("budget_usd", "REAL DEFAULT 5.0"),
+                ("deploy_command", "TEXT DEFAULT ''"),
+                ("health_url", "TEXT DEFAULT ''"),
+            ],
+            "node_states": [
+                ("provider", "TEXT DEFAULT ''"),
+            ],
+            "events": [
+                ("provider", "TEXT DEFAULT ''"),
+                ("model", "TEXT DEFAULT ''"),
+            ],
+        }
+        for table, cols in migrations.items():
+            existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            for col_name, col_def in cols:
+                if col_name not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
 
     def create_run(
         self,
@@ -124,24 +152,45 @@ class StateStore:
         mode: str,
         intent_text: str,
         workflow_nodes: list[dict[str, Any]],
+        *,
+        provider: str = "claude",
+        tier_models: dict[str, str] | None = None,
+        node_overrides: dict[str, dict[str, str]] | None = None,
+        token_budget: int = 1_000_000,
+        test_command: str = "",
+        budget_usd: float = 5.0,
+        deploy_command: str = "",
+        health_url: str = "",
     ) -> dict[str, Any]:
         run_id = f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         now = utc_now()
+        tm_json = json.dumps(tier_models or {}, ensure_ascii=False)
+        no_json = json.dumps(node_overrides or {}, ensure_ascii=False)
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO runs (id, title, repo_path, mode, status, intent_text, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'running', ?, ?, ?)
+                INSERT INTO runs (
+                    id, title, repo_path, mode, status, intent_text,
+                    provider, tier_models_json, node_overrides_json, token_budget,
+                    test_command, budget_usd, deploy_command, health_url,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run_id, title, repo_path, mode, intent_text, now, now),
+                (
+                    run_id, title, repo_path, mode, intent_text,
+                    provider, tm_json, no_json, token_budget,
+                    test_command, budget_usd, deploy_command, health_url,
+                    now, now,
+                ),
             )
             for node in workflow_nodes:
                 conn.execute(
                     """
-                    INSERT INTO node_states (run_id, node_id, status, model, badge, updated_at)
-                    VALUES (?, ?, 'idle', ?, ?, ?)
+                    INSERT INTO node_states (run_id, node_id, status, provider, model, badge, updated_at)
+                    VALUES (?, ?, 'idle', ?, ?, ?, ?)
                     """,
-                    (run_id, node["id"], node.get("model", ""), node.get("badge", ""), now),
+                    (run_id, node["id"], provider if node.get("model") not in ("human", "none", None) else "", node.get("model", ""), node.get("badge", ""), now),
                 )
         return self.get_run(run_id)  # type: ignore[return-value]
 
@@ -158,6 +207,14 @@ class StateStore:
             if not row:
                 return None
             run = dict(row)
+            try:
+                run["tier_models"] = json.loads(run.get("tier_models_json") or "{}")
+            except json.JSONDecodeError:
+                run["tier_models"] = {}
+            try:
+                run["node_overrides"] = json.loads(run.get("node_overrides_json") or "{}")
+            except json.JSONDecodeError:
+                run["node_overrides"] = {}
             nodes = conn.execute(
                 "SELECT * FROM node_states WHERE run_id = ?", (run_id,)
             ).fetchall()
@@ -185,12 +242,71 @@ class StateStore:
                 (status, utc_now(), run_id),
             )
 
+    def mark_interrupted_runs(self) -> list[str]:
+        """Mark any in-flight runs from a previous server process as 'interrupted'."""
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM runs WHERE status IN ('running', 'waiting_approval')"
+            ).fetchall()
+            ids = [str(r["id"]) for r in rows]
+            if not ids:
+                return []
+            conn.execute(
+                "UPDATE runs SET status = 'interrupted', updated_at = ? WHERE status IN ('running', 'waiting_approval')",
+                (now,),
+            )
+            conn.execute(
+                """
+                UPDATE node_states
+                SET status = 'interrupted', summary = 'Server restarted; ready to resume', updated_at = ?
+                WHERE status IN ('running', 'waiting_approval')
+                """,
+                (now,),
+            )
+            for rid in ids:
+                conn.execute(
+                    """
+                    INSERT INTO events (run_id, node_id, event_type, source, message, payload_json, created_at)
+                    VALUES (?, 'main_session', 'RUN_INTERRUPTED', 'orchestrator', 'Server restarted while run was active; resume from last gate.', '{}', ?)
+                    """,
+                    (rid, now),
+                )
+        return ids
+
+    def update_run_provider_config(
+        self,
+        run_id: str,
+        *,
+        provider: str | None = None,
+        tier_models: dict[str, str] | None = None,
+        node_overrides: dict[str, dict[str, str]] | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if not row:
+                return None
+            cur = dict(row)
+            new_prov = provider if provider is not None else cur.get("provider", "claude")
+            new_tm = json.dumps(tier_models, ensure_ascii=False) if tier_models is not None else cur.get("tier_models_json", "{}")
+            new_no = json.dumps(node_overrides, ensure_ascii=False) if node_overrides is not None else cur.get("node_overrides_json", "{}")
+            conn.execute(
+                """
+                UPDATE runs
+                SET provider = ?, tier_models_json = ?, node_overrides_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_prov, new_tm, new_no, utc_now(), run_id),
+            )
+        return self.get_run(run_id)
+
     def update_node(
         self,
         run_id: str,
         node_id: str,
         *,
         status: str | None = None,
+        provider: str | None = None,
         model: str | None = None,
         badge: str | None = None,
         summary: str | None = None,
@@ -234,13 +350,14 @@ class StateStore:
             conn.execute(
                 """
                 UPDATE node_states
-                SET status = ?, model = ?, badge = ?, summary = ?, worktree_path = ?,
+                SET status = ?, provider = ?, model = ?, badge = ?, summary = ?, worktree_path = ?,
                     input_tokens = ?, output_tokens = ?, cost_usd = ?,
                     started_at = ?, finished_at = ?, updated_at = ?
                 WHERE run_id = ? AND node_id = ?
                 """,
                 (
                     new_status,
+                    provider if provider is not None else cur.get("provider", ""),
                     model if model is not None else cur["model"],
                     badge if badge is not None else cur["badge"],
                     summary if summary is not None else cur["summary"],
@@ -281,6 +398,8 @@ class StateStore:
         message: str,
         *,
         source: str = "orchestrator",
+        provider: str = "",
+        model: str = "",
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
@@ -288,10 +407,10 @@ class StateStore:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO events (run_id, node_id, event_type, source, message, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO events (run_id, node_id, event_type, source, provider, model, message, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run_id, node_id, event_type, source, message, payload_str, now),
+                (run_id, node_id, event_type, source, provider, model, message, payload_str, now),
             )
             event_id = cur.lastrowid
         return {
@@ -300,6 +419,8 @@ class StateStore:
             "node_id": node_id,
             "event_type": event_type,
             "source": source,
+            "provider": provider,
+            "model": model,
             "message": message,
             "payload": payload or {},
             "created_at": now,

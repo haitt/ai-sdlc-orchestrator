@@ -43,12 +43,20 @@ class PipelineRunner:
         title: str,
         repo_path: str,
         mode: str = "simulation",
+        provider: str | None = None,
+        tier_models: dict[str, str] | None = None,
+        node_overrides: dict[str, dict[str, str]] | None = None,
         intent_text: str = "",
         simulate_anomaly: bool = True,
         test_command: str = "",
         budget_usd: float = 5.0,
+        token_budget: int = 1_000_000,
+        deploy_command: str = "",
+        health_url: str = "",
     ) -> dict[str, Any]:
-        if mode == "claude_cli":
+        live_modes = ("claude_cli", "antigravity_cli", "live")
+        resolved_provider = provider or ("antigravity" if mode == "antigravity_cli" else "claude")
+        if mode in live_modes:
             # Fail before creating anything: a live run never falls back to simulation.
             test_command = test_command.strip()
             if not repo_path:
@@ -59,9 +67,14 @@ class PipelineRunner:
                 raise ValueError("A live run needs a test command.")
             if not budget_usd > 0:
                 raise ValueError("Budget must be greater than zero.")
-            status = self.provider_factory("claude").check_status()
-            if not (status.installed and status.authenticated):
-                raise ValueError(f"Claude Code is not ready: {status.reason}")
+            providers_to_check = {resolved_provider}
+            for ov in (node_overrides or {}).values():
+                if isinstance(ov, dict) and ov.get("provider"):
+                    providers_to_check.add(str(ov["provider"]))
+            for pname in providers_to_check:
+                status = self.provider_factory(pname).check_status()
+                if not (status.installed and status.authenticated):
+                    raise ValueError(f"Provider {pname!r} is not ready: {status.reason}")
         elif mode != "simulation":
             raise ValueError(f"Unknown mode: {mode}")
 
@@ -71,6 +84,14 @@ class PipelineRunner:
             mode=mode,
             intent_text=intent_text or "Implement feature according to intent.md & spec.md",
             workflow_nodes=self.workflow["nodes"],
+            provider=resolved_provider,
+            tier_models=tier_models or {},
+            node_overrides=node_overrides or {},
+            token_budget=token_budget,
+            test_command=test_command,
+            budget_usd=budget_usd,
+            deploy_command=deploy_command,
+            health_url=health_url,
         )
         run_id = run["id"]
         self.store.save_artifact(
@@ -92,9 +113,41 @@ class PipelineRunner:
 
         t = threading.Thread(
             target=self._execute_pipeline,
-            args=(run_id, simulate_anomaly, test_command, budget_usd),
+            args=(run_id, simulate_anomaly, test_command, budget_usd, token_budget, False),
             daemon=True,
             name=f"pipeline-{run_id}",
+        )
+        t.start()
+        return self.store.get_run(run_id) or run
+
+    def resume_run(self, run_id: str) -> dict[str, Any]:
+        """Resume an interrupted run from its last approved gate."""
+        run = self.store.get_run(run_id)
+        if not run:
+            raise ValueError("Run not found")
+        if run["status"] != "interrupted":
+            raise ValueError(f"Run is {run['status']!r}, only 'interrupted' runs can be resumed.")
+
+        self.store.update_run_status(run_id, "running")
+        ev_rec = self.store.add_event(run_id, "main_session", "RUN_RESUMED", "Resuming interrupted run from last gate.")
+        self.bus.publish("event", ev_rec)
+        abort_ev = threading.Event()
+        with self._lock:
+            self._abort_flags[run_id] = abort_ev
+            self._cancellers[run_id] = []
+
+        t = threading.Thread(
+            target=self._execute_pipeline,
+            args=(
+                run_id,
+                True,
+                str(run.get("test_command") or ""),
+                float(run.get("budget_usd") or 5.0),
+                int(run.get("token_budget") or 1_000_000),
+                True,
+            ),
+            daemon=True,
+            name=f"pipeline-resume-{run_id}",
         )
         t.start()
         return self.store.get_run(run_id) or run
@@ -140,7 +193,17 @@ class PipelineRunner:
         self.bus.publish("edge_pulse", {"run_id": run_id, "from": src, "to": dst})
 
     def _log(self, run_id: str, node_id: str, event_type: str, msg: str, payload: dict[str, Any] | None = None) -> None:
-        ev = self.store.add_event(run_id, node_id, event_type, msg, payload=payload)
+        run = self.store.get_run(run_id)
+        ns = (run or {}).get("nodes", {}).get(node_id, {}) if run else {}
+        ev = self.store.add_event(
+            run_id,
+            node_id,
+            event_type,
+            msg,
+            provider=str(ns.get("provider") or (run or {}).get("provider") or ""),
+            model=str(ns.get("model") or ""),
+            payload=payload,
+        )
         self.bus.publish("event", ev)
 
     def _set_node(self, run_id: str, node_id: str, **kwargs: Any) -> dict[str, Any]:
@@ -205,7 +268,13 @@ class PipelineRunner:
         return "\n".join(outputs)
 
     def _execute_pipeline(
-        self, run_id: str, simulate_anomaly: bool, test_command: str, budget_usd: float
+        self,
+        run_id: str,
+        simulate_anomaly: bool,
+        test_command: str,
+        budget_usd: float,
+        token_budget: int = 1_000_000,
+        resume: bool = False,
     ) -> None:
         run = self.store.get_run(run_id)
         if not run:
@@ -213,8 +282,15 @@ class PipelineRunner:
         repo_path = run["repo_path"]
 
         try:
-            if run["mode"] == "claude_cli":
-                LivePipeline(self, run, test_command=test_command, budget_usd=budget_usd).execute()
+            if run["mode"] in ("claude_cli", "antigravity_cli", "live"):
+                LivePipeline(
+                    self,
+                    run,
+                    test_command=test_command,
+                    budget_usd=budget_usd,
+                    token_budget=token_budget,
+                    resume=resume,
+                ).execute()
                 return
 
             # 1. HUMAN · PO / engineer approves intent.md & spec.md

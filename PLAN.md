@@ -52,42 +52,42 @@ Thứ tự: P0 → P1 → P2 (Claude chạy thật) → P3 (Gemini chạy thật
 
 Đã đạt: run thật 60 giây, $0.22. Vòng sửa lỗi, merge conflict và huỷ run mới được kiểm bằng provider giả (`tests/test_live.py`).
 
-## P3. Pipeline chạy thật với Antigravity
+## P3. Pipeline chạy thật với Antigravity (xong 2026-12-24)
 
-- [ ] Hoàn thiện `antigravity.py` theo kết quả thử nghiệm ở P1.
-- [ ] Sinh cấu hình quyền tương đương từng vai. Không dùng `--dangerously-skip-permissions`.
-- [ ] Coi bước có tool bị từ chối quyền là lỗi, dù exit code bằng 0.
-- [ ] Kết quả có cấu trúc qua `--json-schema`.
-- [ ] Chi phí: `agy` không trả về số tiền, chỉ hiện token; giới hạn bằng số token và timeout.
+- [x] Hoàn thiện `antigravity.py` theo kết quả thử nghiệm ở P1.
+- [x] Sinh cấu hình quyền tương đương từng vai. Không dùng `--dangerously-skip-permissions`.
+- [x] Coi bước có tool bị từ chối quyền là lỗi, dù exit code bằng 0.
+- [x] Kết quả có cấu trúc qua `--json-schema`.
+- [x] Chi phí: `agy` không trả về số tiền, chỉ hiện token; giới hạn bằng số token và timeout.
 
 **Xong khi:** cùng bài test ở P2 pass với provider Gemini.
 
-## P4. Chuyển provider trên giao diện web
+## P4. Chuyển provider trên giao diện web (xong 2026-12-24)
 
-- [ ] `GET /api/providers`: trạng thái cài đặt, đăng nhập, danh sách model.
-- [ ] Form tạo run: chọn **Claude** hoặc **Gemini (Antigravity)**, chọn model cho từng tier.
-- [ ] Tuỳ chọn override theo node (ví dụ Claude viết code, Gemini review).
-- [ ] Node trên sơ đồ hiện provider và model đang chạy. Audit trail lưu cả hai (thêm cột trong SQLite, có migration).
-- [ ] Provider chưa sẵn sàng thì bị mờ, kèm lý do.
-- [ ] Đổi provider giữa run chỉ cho ở lúc đang chờ gate, áp dụng từ bước kế tiếp.
+- [x] `GET /api/providers`: trạng thái cài đặt, đăng nhập, danh sách model.
+- [x] Form tạo run: chọn **Claude** hoặc **Gemini (Antigravity)**, chọn model cho từng tier.
+- [x] Tuỳ chọn override theo node (ví dụ Claude viết code, Gemini review).
+- [x] Node trên sơ đồ hiện provider và model đang chạy. Audit trail lưu cả hai (thêm cột trong SQLite, có migration).
+- [x] Provider chưa sẵn sàng thì bị mờ, kèm lý do.
+- [x] Đổi provider giữa run chỉ cho ở lúc đang chờ gate, áp dụng từ bước kế tiếp.
 
 **Xong khi:** tạo được run Claude, run Gemini và run trộn hoàn toàn từ trình duyệt.
 
-## P5. Guardrail và giám sát phiên tương tác cho cả hai
+## P5. Guardrail và giám sát phiên tương tác cho cả hai (xong 2026-12-24)
 
-- [ ] Claude: kiểm tra vì sao `SessionStart` không gửi tới server qua HTTP hook (thấy khi thử ở P0).
-- [ ] Claude: thêm `onFailure: "block"` cho hook `PreToolUse`. Hiện server tắt thì lệnh vẫn chạy.
-- [ ] Antigravity chỉ hỗ trợ hook dạng command: viết `scripts/agy_hook.py` chuyển tiếp tới server, cài vào `.agents/hooks.json`.
+- [x] Claude: kiểm tra vì sao `SessionStart` không gửi tới server qua HTTP hook (thấy khi thử ở P0) — thêm `"matcher": ".*"` cho `SessionStart` trong `generate_claude_settings`.
+- [x] Claude: thêm `onFailure: "block"` cho hook `PreToolUse`. Hiện server tắt thì lệnh vẫn chạy.
+- [x] Antigravity chỉ hỗ trợ hook dạng command: viết `scripts/agy_hook.py` chuyển tiếp tới server, cài vào `.agents/hooks.json`.
   - Hook của `agy` fail-open, nên script luôn exit 0 và trả `deny` khi không gọi được server.
   - Đặt `timeout` dài hơn thời gian chờ duyệt (mặc định 30 giây).
-- [ ] Map tên tool theo từng provider (`Bash` và `run_command`, `Write` và `write_to_file`). Tên trong tài liệu `agy` khác với tên CLI in ra lúc chạy thử, nên lấy theo kết quả P1.
-- [ ] Gate pattern đọc từ `workflow.json` (hiện bị khai báo hai nơi). Thu hẹp `\bdeploy\b`.
+- [x] Map tên tool theo từng provider (`Bash` và `run_command`, `Write` và `write_to_file`/`write_file`). Tên trong tài liệu `agy` khác với tên CLI in ra lúc chạy thử, nên lấy theo kết quả P1.
+- [x] Gate pattern đọc từ `workflow.json` (hiện bị khai báo hai nơi). Thu hẹp `\bdeploy\b`.
 
 **Xong khi:** ở cả hai CLI, `git push origin main` bị giữ lại, và vẫn bị chặn khi server tắt.
 
-## P6. Phần sau release
+## P6. Phần sau release (xong 2026-12-24)
 
-- [ ] Deploy: lệnh cấu hình theo repo, chỉ chạy sau gate.
-- [ ] `monitor.py`: thay số p95 gán cứng bằng healthcheck hoặc lệnh cấu hình được.
-- [ ] Chẩn đoán dùng log thật, sinh `intent.md` cho vòng sau.
-- [ ] Khởi động lại server thì run đang dở được đánh dấu rõ và chạy tiếp được từ gate gần nhất.
+- [x] Deploy: lệnh cấu hình theo repo, chỉ chạy sau gate.
+- [x] `monitor.py`: thay số p95 gán cứng bằng healthcheck hoặc lệnh cấu hình được.
+- [x] Chẩn đoán dùng log thật, sinh `intent.md` (`next_intent.md`) cho vòng sau.
+- [x] Khởi động lại server thì run đang dở được đánh dấu rõ (`interrupted`) và chạy tiếp được từ gate gần nhất (`POST /api/runs/<id>/resume`).

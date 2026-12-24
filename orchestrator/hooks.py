@@ -9,37 +9,59 @@ from pathlib import Path
 from typing import Any
 
 from .auth import TOKEN_HEADER
-from .config import DEFAULT_HOST, DEFAULT_PORT
+from .config import DEFAULT_HOST, DEFAULT_PORT, PROJECT_ROOT
 from .db import StateStore
 from .event_bus import EventBus
 
 
-PRODUCTION_GATE_PATTERNS = [
+DEFAULT_GATE_PATTERNS = [
     r"git\s+push\s+.*\b(main|master|prod|production)\b",
-    r"\bdeploy\b",
+    r"\bdeploy(?:\s+(?:to\s+)?(?:prod|production|staging)|\s+--prod)\b",
     r"\bkubectl\s+apply\b",
     r"\bterraform\s+apply\b",
     r"\bnpm\s+publish\b",
     r"\bgh\s+release\s+create\b",
 ]
 
+SHELL_TOOLS = {"Bash", "run_command"}
+WRITE_TOOLS = {
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+}
 
-def build_hook_url(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> str:
+
+def get_gate_patterns(workflow: dict[str, Any] | None = None) -> list[str]:
+    """Read production_gate.protected_patterns from workflow.json, with safe fallback."""
+    if workflow:
+        for node in workflow.get("nodes", []):
+            if node.get("id") == "production_gate" and isinstance(node.get("protected_patterns"), list):
+                pats = [str(p) for p in node["protected_patterns"] if p]
+                if pats:
+                    return pats
+    return list(DEFAULT_GATE_PATTERNS)
+
+
+def build_hook_url(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, provider: str = "claude") -> str:
     scheme = "http"
-    return f"{scheme}://{host}:{port}/api/hooks/claude"
+    return f"{scheme}://{host}:{port}/api/hooks/{provider}"
 
 
-def infer_node_from_hook(payload: dict[str, Any]) -> str:
-    """Map an incoming Claude Code hook payload to a topology node ID."""
+def infer_node_from_hook(payload: dict[str, Any], workflow: dict[str, Any] | None = None) -> str:
+    """Map an incoming hook payload to a topology node ID."""
     event_name = str(payload.get("hook_event_name") or payload.get("event") or "")
     agent_type = str(payload.get("agent_type") or payload.get("subagent_type") or "").lower()
     cwd = str(payload.get("cwd") or "").lower()
     tool_name = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
-    cmd = str(tool_input.get("command") or "")
+    cmd = str(tool_input.get("command") or tool_input.get("CommandLine") or "")
 
-    if event_name == "PreToolUse" and tool_name == "Bash":
-        for pat in PRODUCTION_GATE_PATTERNS:
+    if event_name == "PreToolUse" and tool_name in SHELL_TOOLS:
+        for pat in get_gate_patterns(workflow):
             if re.search(pat, cmd, re.IGNORECASE):
                 return "production_gate"
 
@@ -107,10 +129,10 @@ class HookProcessor:
         """Process a Claude Code hook event and return a Claude-compatible hook decision JSON."""
         run_id = self._ensure_active_run(payload)
         event_name = str(payload.get("hook_event_name") or payload.get("event") or "UnknownHook")
-        node_id = str(payload.get("node_id") or infer_node_from_hook(payload))
+        node_id = str(payload.get("node_id") or infer_node_from_hook(payload, self.workflow))
         tool_name = str(payload.get("tool_name") or "")
         tool_input = payload.get("tool_input") or {}
-        cmd = str(tool_input.get("command") or "")
+        cmd = str(tool_input.get("command") or tool_input.get("CommandLine") or "")
 
         if event_name in ("PreModelSwitch", "PostModelSwitch"):
             new_model = str(payload.get("model") or payload.get("new_model") or "").lower()
@@ -122,7 +144,7 @@ class HookProcessor:
                 ns = self.store.update_node(run_id, "main_session")
             self.bus.publish("node_updated", ns)
 
-        if event_name == "PreToolUse" and node_id == "explore" and tool_name in ("Write", "Edit", "MultiEdit", "Bash"):
+        if event_name == "PreToolUse" and node_id == "explore" and tool_name in (WRITE_TOOLS | SHELL_TOOLS):
             reason = f"Blocked by AI SDLC Orchestrator: Explore agent is read-only ({tool_name} denied)."
             ev = self.store.add_event(
                 run_id, node_id, "GUARDRAIL_DENY", reason, source="claude_hook", payload=payload
@@ -215,6 +237,28 @@ class HookProcessor:
 
         return {"status": "ok", "run_id": run_id, "node_id": node_id}
 
+    def handle_agy_hook(
+        self,
+        payload: dict[str, Any],
+        *,
+        block_for_gate: bool = True,
+        gate_timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        """Normalize an Antigravity (`agy`) camelCase hook payload and enforce the same guardrails."""
+        tool_call = payload.get("toolCall") or {}
+        normalized = {
+            "hook_event_name": payload.get("hookEventName") or payload.get("hook_event_name") or "UnknownHook",
+            "tool_name": tool_call.get("name") or payload.get("tool_name") or "",
+            "tool_input": tool_call.get("args") or payload.get("tool_input") or {},
+            "cwd": payload.get("cwd") or ".",
+            "model": payload.get("modelName") or payload.get("model") or "",
+            "run_id": payload.get("run_id"),
+            "node_id": payload.get("node_id"),
+            "agent_type": payload.get("agent_type") or "",
+            "provider": "antigravity",
+        }
+        return self.handle_claude_hook(normalized, block_for_gate=block_for_gate, gate_timeout=gate_timeout)
+
 
 def generate_claude_settings(
     host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, token: str = ""
@@ -223,10 +267,11 @@ def generate_claude_settings(
 
     WorktreeCreate/WorktreeRemove are deliberately absent: a WorktreeCreate hook
     replaces Claude Code's own worktree creation and must return a path.
+    PreToolUse sets `onFailure: "block"` so commands are blocked when the server is down.
     """
     http_handler: dict[str, Any] = {
         "type": "http",
-        "url": build_hook_url(host, port),
+        "url": build_hook_url(host, port, "claude"),
         "timeout": 120,
     }
     if token:
@@ -244,13 +289,36 @@ def generate_claude_settings(
         "Stop",
         "SessionEnd",
     )
-    tool_events = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+    tool_events = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "SessionStart")
     hooks: dict[str, Any] = {}
     for event in events:
-        group: dict[str, Any] = {"hooks": [dict(http_handler)]}
+        handler = dict(http_handler)
+        if event == "PreToolUse":
+            handler["onFailure"] = "block"
+        group: dict[str, Any] = {"hooks": [handler]}
         if event in tool_events:
             group = {"matcher": ".*", **group}
         hooks[event] = [group]
+    return {"hooks": hooks}
+
+
+def generate_agy_hooks(
+    host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, token: str = ""
+) -> dict[str, Any]:
+    """Generate `.agents/hooks.json` for Antigravity (`agy`) using `scripts/agy_hook.py`."""
+    script_path = PROJECT_ROOT / "scripts" / "agy_hook.py"
+    url = build_hook_url(host, port, "agy")
+    cmd = f"python3 {script_path} --url {url} --timeout 140"
+    if token:
+        cmd += f" --token {token}"
+    handler = {
+        "type": "command",
+        "command": cmd,
+        "timeout": 150,
+    }
+    hooks: dict[str, Any] = {}
+    for event in ("PreToolUse", "PostToolUse"):
+        hooks[event] = [{"matcher": ".*", "hooks": [dict(handler)]}]
     return {"hooks": hooks}
 
 
@@ -259,10 +327,15 @@ class HookInstallError(ValueError):
 
 
 def _is_orchestrator_handler(handler: Any) -> bool:
-    if not isinstance(handler, dict) or handler.get("type") != "http":
+    if not isinstance(handler, dict):
         return False
-    url = str(handler.get("url") or "")
-    return bool(re.fullmatch(r"http://[^/]+/api/hooks/claude", url))
+    if handler.get("type") == "http":
+        url = str(handler.get("url") or "")
+        return bool(re.fullmatch(r"http://[^/]+/api/hooks/(claude|agy)", url))
+    if handler.get("type") == "command":
+        cmd = str(handler.get("command") or "")
+        return "agy_hook.py" in cmd
+    return False
 
 
 def _read_settings(path: Path) -> dict[str, Any]:
@@ -313,17 +386,47 @@ def _write_settings(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _exclude_from_git(repo: Path) -> None:
+def _exclude_from_git(repo: Path, lines: tuple[str, ...] = (".claude/settings.local.json*", ".agents/hooks.json*")) -> None:
     """Keep the token-bearing local settings out of commits (via .git/info/exclude)."""
     info = repo / ".git" / "info"
     if not info.is_dir():
         return
     exclude = info / "exclude"
-    line = ".claude/settings.local.json*"
     current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-    if line not in current.splitlines():
+    existing = set(current.splitlines())
+    to_add = [line for line in lines if line not in existing]
+    if to_add:
         sep = "" if not current or current.endswith("\n") else "\n"
-        exclude.write_text(f"{current}{sep}{line}\n", encoding="utf-8")
+        exclude.write_text(f"{current}{sep}" + "\n".join(to_add) + "\n", encoding="utf-8")
+
+
+def install_agy_hooks_to_repo(
+    repo_path: Path | str,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    token: str = "",
+) -> dict[str, Any]:
+    """Install command hooks into `<repo>/.agents/hooks.json`, preserving existing hooks."""
+    repo = Path(repo_path).expanduser().resolve()
+    if not repo.is_dir():
+        raise HookInstallError(f"Repository directory does not exist: {repo}")
+    agents_dir = repo / ".agents"
+    hooks_path = agents_dir / "hooks.json"
+    existing = _read_settings(hooks_path)
+    merged = _without_orchestrator_hooks(existing)
+    hooks = merged.setdefault("hooks", {})
+    for event, groups in generate_agy_hooks(host, port, token)["hooks"].items():
+        hooks[event] = hooks.get(event, []) + groups
+
+    agents_dir.mkdir(exist_ok=True)
+    _exclude_from_git(repo)
+    if merged != existing:
+        _write_settings(hooks_path, merged)
+    return {
+        "ok": True,
+        "agy_hooks_path": str(hooks_path),
+        "agy_hook_url": build_hook_url(host, port, "agy"),
+    }
 
 
 def install_hooks_to_repo(
@@ -361,8 +464,12 @@ def install_hooks_to_repo(
     if cleaned != shared:
         _write_settings(shared_path, cleaned)
 
+    agy_res = install_agy_hooks_to_repo(repo, host, port, token)
+
     return {
         "ok": True,
         "settings_path": str(local_path),
-        "hook_url": build_hook_url(host, port),
+        "hook_url": build_hook_url(host, port, "claude"),
+        "agy_hooks_path": agy_res["agy_hooks_path"],
+        "agy_hook_url": agy_res["agy_hook_url"],
     }

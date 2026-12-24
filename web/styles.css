@@ -615,3 +615,69 @@ html, body {
   font-size: 11.5px;
   color: #c9d1d9;
 }
+
+/* P4: Provider Selector, Tiers, Overrides & Gate Switch */
+.provider-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0d1117;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+}
+.provider-card.selected {
+  border-color: var(--c-haiku);
+  background: rgba(88, 166, 255, 0.1);
+}
+.provider-card.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.provider-card .p-name { font-weight: 600; font-size: 12.5px; }
+.provider-card .p-meta { font-size: 11px; color: var(--text-muted); }
+
+.tier-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+.tier-grid label, .override-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.tier-grid select, .override-row select, .gate-select {
+  background: #0d1117;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+.overrides-box summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.override-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.gate-provider-switch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}

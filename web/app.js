@@ -48,6 +48,8 @@ const MODEL_COLORS = {
 const state = {
   workflow: null,
   health: null,
+  providers: {},
+  selectedProvider: "claude",
   runs: [],
   currentRun: null,
   events: [],
@@ -129,9 +131,11 @@ function renderNodes() {
     if (!pos) continue;
     const ns = runNodes[wfNode.id] || {};
     const status = ns.status || "idle";
+    const provider = ns.provider || (state.currentRun && state.currentRun.provider) || "";
     const model = ns.model || wfNode.model || "none";
-    const badge = ns.badge || wfNode.badge || model;
-    const color = MODEL_COLORS[model] || "#8b949e";
+    const baseBadge = ns.badge || wfNode.badge || model;
+    const badge = provider && !["human", "none"].includes(model) ? `${provider} · ${model}` : baseBadge;
+    const color = MODEL_COLORS[model] || (provider === "antigravity" ? "#4ade80" : "#8b949e");
 
     const card = document.createElement("div");
     card.className = `node-card status-${status}` + (state.selectedNodeId === wfNode.id ? " selected" : "");
@@ -184,7 +188,8 @@ function renderInspector() {
   statusEl.textContent = status.replace("_", " ");
   statusEl.className = `status-chip status-${status}`;
 
-  document.getElementById("inspModel").textContent = ns.badge || wfNode.badge || wfNode.model || "none";
+  const inspProv = ns.provider ? `${ns.provider} · ` : "";
+  document.getElementById("inspModel").textContent = `${inspProv}${ns.model || ns.badge || wfNode.badge || wfNode.model || "none"}`;
   const totalTok = (ns.input_tokens || 0) + (ns.output_tokens || 0);
   document.getElementById("inspTokens").textContent = fmtTokens(totalTok);
   document.getElementById("inspCost").textContent = fmtCost(ns.cost_usd || 0);
@@ -208,6 +213,10 @@ function renderGateBanner() {
   }
   banner.classList.remove("hidden");
   document.getElementById("gateBannerText").textContent = `[${pending.node_id}] ${pending.prompt}`;
+  const gateSel = document.getElementById("gateProviderSelect");
+  if (gateSel && state.currentRun && state.currentRun.provider) {
+    gateSel.value = state.currentRun.provider;
+  }
 }
 
 function renderMetrics() {
@@ -448,7 +457,7 @@ function bindEvents() {
     });
   });
 
-  // Gate Approve / Reject
+  // Gate Approve / Reject / Switch Provider
   async function decideGate(decision) {
     if (!state.pendingGate) return;
     const note = document.getElementById("gateBannerNote").value.trim();
@@ -460,6 +469,16 @@ function bindEvents() {
   }
   document.getElementById("btnBannerApprove").addEventListener("click", () => decideGate("approved"));
   document.getElementById("btnBannerReject").addEventListener("click", () => decideGate("rejected"));
+  document.getElementById("btnSwitchProvider").addEventListener("click", async () => {
+    if (!state.currentRun) return;
+    const provider = document.getElementById("gateProviderSelect").value;
+    const res = await api(`/api/runs/${state.currentRun.id}/provider`, {
+      method: "POST",
+      body: JSON.stringify({ provider }),
+    });
+    if (res.error) alert(res.error);
+    else await loadRun(state.currentRun.id);
+  });
 
   // Kill Run
   document.getElementById("btnKillRun").addEventListener("click", async () => {
@@ -489,6 +508,20 @@ function bindEvents() {
     const title = document.getElementById("inputRunTitle").value.trim();
     const repo_path = document.getElementById("inputRepoPath").value.trim();
     const mode = document.getElementById("inputRunMode").value;
+    const provider = state.selectedProvider;
+    const tier_models = {
+      plan: document.getElementById("tierModelPlan").value,
+      code: document.getElementById("tierModelCode").value,
+      explore: document.getElementById("tierModelExplore").value,
+      review: document.getElementById("tierModelReview").value,
+    };
+    const node_overrides = {};
+    document.querySelectorAll(".override-row").forEach((row) => {
+      const nid = row.dataset.nodeId;
+      const p = row.querySelector(".ov-provider").value;
+      const m = row.querySelector(".ov-model").value;
+      if (p) node_overrides[nid] = { provider: p, ...(m ? { model: m } : {}) };
+    });
     const intent_text = document.getElementById("inputIntent").value.trim();
     const simulate_anomaly = document.getElementById("inputSimAnomaly").checked;
     const test_command = document.getElementById("inputTestCommand").value.trim();
@@ -496,7 +529,10 @@ function bindEvents() {
 
     const run = await api("/api/runs", {
       method: "POST",
-      body: JSON.stringify({ title, repo_path, mode, intent_text, simulate_anomaly, test_command, budget_usd }),
+      body: JSON.stringify({
+        title, repo_path, mode, provider, tier_models, node_overrides,
+        intent_text, simulate_anomaly, test_command, budget_usd,
+      }),
     });
     if (run.error) {
       alert(run.error);
@@ -544,19 +580,79 @@ function bindEvents() {
   });
 }
 
+function renderProviderUI() {
+  const cards = document.getElementById("providerCards");
+  const defs = [
+    { key: "claude", title: "Claude Code" },
+    { key: "antigravity", title: "Gemini (Antigravity)" },
+  ];
+  if (!state.providers[state.selectedProvider]?.ready) {
+    const firstReady = defs.find((d) => state.providers[d.key]?.ready);
+    if (firstReady) state.selectedProvider = firstReady.key;
+  }
+  cards.innerHTML = "";
+  for (const d of defs) {
+    const info = state.providers[d.key] || { ready: false, reason: "Unavailable", models: [] };
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "provider-card" + (state.selectedProvider === d.key ? " selected" : "") + (!info.ready ? " disabled" : "");
+    btn.disabled = !info.ready;
+    btn.innerHTML = `<span class="p-name">${d.title}</span><span class="p-meta">${info.ready ? (info.version || "Ready") : escapeHtml(info.reason || "Not ready")}</span>`;
+    btn.addEventListener("click", () => {
+      state.selectedProvider = d.key;
+      renderProviderUI();
+    });
+    cards.appendChild(btn);
+  }
+
+  const activeModels = (state.providers[state.selectedProvider] || {}).models || [];
+  const tierIds = { plan: "tierModelPlan", code: "tierModelCode", explore: "tierModelExplore", review: "tierModelReview" };
+  for (const [tier, elId] of Object.entries(tierIds)) {
+    const sel = document.getElementById(elId);
+    sel.innerHTML = `<option value="">Auto (${tier})</option>` + activeModels.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join("");
+  }
+
+  const ovGrid = document.getElementById("nodeOverridesGrid");
+  const ovNodes = ["main_session", "explore", "worktree_a", "worktree_b", "code_review", "security_scan"];
+  ovGrid.innerHTML = ovNodes.map((nid) => `
+    <div class="override-row" data-node-id="${nid}">
+      <span>${nid}</span>
+      <div>
+        <select class="ov-provider"><option value="">Default</option><option value="claude">Claude</option><option value="antigravity">Gemini</option></select>
+        <select class="ov-model"><option value="">Auto</option></select>
+      </div>
+    </div>
+  `).join("");
+  ovGrid.querySelectorAll(".ov-provider").forEach((sel) => {
+    sel.addEventListener("change", (e) => {
+      const mSel = e.target.parentElement.querySelector(".ov-model");
+      const ms = (state.providers[e.target.value] || {}).models || [];
+      mSel.innerHTML = `<option value="">Auto</option>` + ms.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join("");
+    });
+  });
+
+  const readyNames = defs.filter((d) => state.providers[d.key]?.ready).map((d) => d.title);
+  document.getElementById("claudeCliHint").textContent = readyNames.length
+    ? `✓ Ready providers: ${readyNames.join(", ")}`
+    : "No live CLI ready — Simulation & Hooks modes work immediately.";
+}
+
 async function init() {
   renderEdges();
   bindEvents();
 
-  const [health, wf] = await Promise.all([api("/api/health"), api("/api/workflow")]);
+  const [health, wf, provData] = await Promise.all([
+    api("/api/health"),
+    api("/api/workflow"),
+    api("/api/providers"),
+  ]);
   state.health = health;
   state.workflow = wf;
+  state.providers = provData.providers || {};
 
   document.getElementById("inputRepoPath").value = health.project_root || "";
   document.getElementById("inputHookRepoPath").value = health.project_root || "";
-  document.getElementById("claudeCliHint").textContent = health.claude_cli
-    ? `✓ Detected Claude CLI at ${health.claude_cli}`
-    : "Claude CLI not detected in default PATH — Simulation & HTTP Hooks modes work immediately.";
+  renderProviderUI();
 
   renderNodes();
   renderInspector();

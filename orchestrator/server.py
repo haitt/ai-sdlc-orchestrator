@@ -26,6 +26,7 @@ from .config import (
 from .db import StateStore
 from .event_bus import EventBus
 from .hooks import HookInstallError, HookProcessor, generate_claude_settings, install_hooks_to_repo
+from .providers import get_provider
 from .runner import PipelineRunner
 from .worktree import list_worktrees
 
@@ -49,6 +50,7 @@ class OrchestratorApp:
         self.port = port
         self.workflow = load_workflow(workflow_path)
         self.store = StateStore(db_path)
+        self.store.mark_interrupted_runs()
         self.token = load_or_create_token(Path(db_path).parent / "token")
         self.bus = EventBus()
         self.hooks = HookProcessor(self.store, self.bus, self.workflow)
@@ -170,6 +172,30 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(app.workflow)
                 return
 
+            if path == "/api/providers":
+                providers_info: dict[str, Any] = {}
+                for pname in ("claude", "antigravity"):
+                    prov = app.runner.provider_factory(pname)
+                    st = prov.check_status()
+                    models = []
+                    if st.installed and st.authenticated:
+                        try:
+                            models = [{"id": m.id, "label": m.label, "tier": m.tier} for m in prov.list_models()]
+                        except Exception:
+                            models = []
+                    providers_info[pname] = {
+                        "name": st.name,
+                        "installed": st.installed,
+                        "authenticated": st.authenticated,
+                        "ready": bool(st.installed and st.authenticated),
+                        "binary_path": st.binary_path,
+                        "version": st.version,
+                        "reason": st.reason,
+                        "models": models,
+                    }
+                self._send_json({"providers": providers_info})
+                return
+
             if path == "/api/events/stream":
                 self._handle_sse()
                 return
@@ -223,15 +249,72 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                         title=str(body.get("title") or "AI-Native SDLC Run"),
                         repo_path=str(body.get("repo_path") or ""),
                         mode=str(body.get("mode") or "simulation"),
+                        provider=str(body["provider"]) if body.get("provider") else None,
+                        tier_models=body.get("tier_models") if isinstance(body.get("tier_models"), dict) else None,
+                        node_overrides=body.get("node_overrides") if isinstance(body.get("node_overrides"), dict) else None,
                         intent_text=str(body.get("intent_text") or ""),
                         simulate_anomaly=bool(body.get("simulate_anomaly", True)),
                         test_command=str(body.get("test_command") or ""),
                         budget_usd=float(body.get("budget_usd") or 5.0),
+                        token_budget=int(body.get("token_budget") or 1_000_000),
+                        deploy_command=str(body.get("deploy_command") or ""),
+                        health_url=str(body.get("health_url") or ""),
                     )
                 except (ValueError, TypeError) as exc:
                     self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
                 self._send_json(run, HTTPStatus.CREATED)
+                return
+
+            if path.startswith("/api/runs/") and path.endswith("/provider"):
+                run_id = path.strip("/").split("/")[2]
+                run = app.store.get_run(run_id)
+                if not run:
+                    self._send_json({"error": "Run not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                if run["status"] != "waiting_approval":
+                    self._send_json(
+                        {"error": "Provider can only be switched while waiting at a human gate."},
+                        HTTPStatus.CONFLICT,
+                    )
+                    return
+                new_provider = str(body.get("provider") or "").strip().lower()
+                if new_provider:
+                    try:
+                        st = app.runner.provider_factory(new_provider).check_status()
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    if not (st.installed and st.authenticated):
+                        self._send_json({"error": f"Provider {new_provider!r} is not ready: {st.reason}"}, HTTPStatus.BAD_REQUEST)
+                        return
+                updated = app.store.update_run_provider_config(
+                    run_id,
+                    provider=new_provider or None,
+                    tier_models=body.get("tier_models") if isinstance(body.get("tier_models"), dict) else None,
+                    node_overrides=body.get("node_overrides") if isinstance(body.get("node_overrides"), dict) else None,
+                )
+                ev = app.store.add_event(
+                    run_id,
+                    "main_session",
+                    "PROVIDER_SWITCHED",
+                    f"Provider switched to {new_provider or run.get('provider')} for upcoming steps.",
+                    provider=new_provider or str(run.get("provider") or ""),
+                )
+                app.bus.publish("event", ev)
+                if updated:
+                    app.bus.publish("run_updated", updated)
+                self._send_json(updated or run)
+                return
+
+            if path.startswith("/api/runs/") and path.endswith("/resume"):
+                run_id = path.strip("/").split("/")[2]
+                try:
+                    resumed = app.runner.resume_run(run_id)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(resumed)
                 return
 
             if path.startswith("/api/runs/") and path.endswith("/abort"):
@@ -277,6 +360,12 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             if path == "/api/hooks/claude":
                 non_blocking = bool(body.get("non_blocking", False))
                 resp = app.hooks.handle_claude_hook(body, block_for_gate=not non_blocking)
+                self._send_json(resp)
+                return
+
+            if path == "/api/hooks/agy":
+                non_blocking = bool(body.get("non_blocking", False))
+                resp = app.hooks.handle_agy_hook(body, block_for_gate=not non_blocking)
                 self._send_json(resp)
                 return
 

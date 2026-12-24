@@ -82,6 +82,7 @@ class StepRequest:
     json_schema: dict[str, Any] | str | None = None
     timeout_seconds: float | None = None
     max_budget_usd: float | None = None
+    max_tokens: int | None = None
 
 
 @dataclass
@@ -285,10 +286,7 @@ class BaseProvider(ABC):
             None,
         )
         if structured is None and final_text:
-            try:
-                structured = json.loads(final_text)
-            except json.JSONDecodeError:
-                structured = None
+            structured = _try_parse_json(final_text)
 
         return StepResult(
             text=final_text,
@@ -301,3 +299,21 @@ class BaseProvider(ABC):
             stderr=stderr_text,
             structured_output=structured,
         )
+
+
+def _try_parse_json(text: str) -> Any:
+    """Parse JSON directly, or extract from a ```json ... ``` markdown fence."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            inner = "\n".join(lines[1:-1]).strip()
+            try:
+                return json.loads(inner)
+            except json.JSONDecodeError:
+                pass
+    return None

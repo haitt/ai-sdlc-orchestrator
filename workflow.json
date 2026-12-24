@@ -169,11 +169,12 @@
       "model": "human",
       "type": "hook_gate",
       "protected_patterns": [
-        "git push.*(main|master|prod)",
-        "deploy",
-        "kubectl apply",
-        "terraform apply",
-        "npm publish"
+        "git\\s+push\\s+.*\\b(main|master|prod|production)\\b",
+        "\\bdeploy(?:\\s+(?:to\\s+)?(?:prod|production|staging)|\\s+--prod)\\b",
+        "\\bkubectl\\s+apply\\b",
+        "\\bterraform\\s+apply\\b",
+        "\\bnpm\\s+publish\\b",
+        "\\bgh\\s+release\\s+create\\b"
       ],
       "next": ["monitor_script"]
     },

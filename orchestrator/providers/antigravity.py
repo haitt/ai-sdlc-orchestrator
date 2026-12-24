@@ -16,6 +16,17 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9._-]+)\s{2,}(.+)$")
 
 READ_ONLY_AGY_TOOLS = ["view_file", "grep_search", "find_by_name", "list_dir"]
+WRITE_AGY_TOOLS = ["write_file", "replace_file_content", "multi_replace_file_content"]
+
+CLAUDE_TO_AGY_TOOL_MAP: dict[str, list[str]] = {
+    "Read": ["view_file"],
+    "Grep": ["grep_search"],
+    "Glob": ["find_by_name", "list_dir"],
+    "Write": ["write_file"],
+    "Edit": ["replace_file_content", "multi_replace_file_content"],
+    "MultiEdit": ["multi_replace_file_content"],
+    "Bash": ["run_command"],
+}
 
 
 def find_agy_binary() -> str | None:
@@ -166,33 +177,60 @@ class AntigravityProvider(BaseProvider):
 
         return cmd
 
+    def _translate_rule(self, rule: str) -> list[str]:
+        """Translate a Claude-style tool name or `Bash(cmd)` rule into `agy` permission rules."""
+        if "(" in rule and rule.endswith(")"):
+            tool, rest = rule.split("(", 1)
+            arg = rest[:-1]
+            mapped = CLAUDE_TO_AGY_TOOL_MAP.get(tool.strip(), [tool.strip()])
+            return [f"{m}({arg})" for m in mapped]
+        mapped = CLAUDE_TO_AGY_TOOL_MAP.get(rule.strip(), [rule.strip()])
+        return [f"{m}(*)" for m in mapped]
+
     def _build_settings(self, req: StepRequest) -> dict[str, Any]:
         """Build session-only `--settings` permissions without using --dangerously-skip-permissions."""
         allow_rules: list[str] = []
         deny_rules: list[str] = []
 
-        tools = list(req.allowed_tools)
-        if req.read_only and not tools:
-            tools = list(READ_ONLY_AGY_TOOLS)
+        is_read_only = req.read_only or req.permission_mode == "dontAsk"
+        tools = list(req.tools) if req.tools else []
+        if is_read_only:
+            for t in READ_ONLY_AGY_TOOLS:
+                allow_rules.append(f"{t}(*)")
+            for t in [*WRITE_AGY_TOOLS, "run_command"]:
+                deny_rules.append(f"{t}(*)")
+        else:
+            if not tools and not req.allowed_tools:
+                tools = list(READ_ONLY_AGY_TOOLS)
+            for tool in tools:
+                if tool == "Bash":
+                    # Only allow specific Bash(...) rules from allowed_tools when provided.
+                    if not req.allowed_tools:
+                        allow_rules.append("run_command(*)")
+                    continue
+                allow_rules.extend(self._translate_rule(tool))
 
-        for tool in tools:
-            if "(" in tool:
-                allow_rules.append(tool)
-            else:
-                allow_rules.append(f"{tool}(*)")
+        for rule in req.allowed_tools:
+            allow_rules.extend(self._translate_rule(rule))
 
         for blocked in req.blocked_tools:
-            if "(" in blocked:
-                deny_rules.append(blocked)
-            else:
-                deny_rules.append(f"{blocked}(*)")
+            deny_rules.extend(self._translate_rule(blocked))
 
+        # Deduplicate preserving order
+        allow_rules = list(dict.fromkeys(allow_rules))
+        deny_rules = list(dict.fromkeys(deny_rules))
+
+        settings: dict[str, Any] = {}
         perms: dict[str, Any] = {}
         if allow_rules:
             perms["allow"] = allow_rules
         if deny_rules:
             perms["deny"] = deny_rules
-        return {"permissions": perms} if perms else {}
+        if perms:
+            settings["permissions"] = perms
+        if req.isolated:
+            settings["disableAllHooks"] = True
+        return settings
 
     def parse_stream_line(self, line: str) -> list[ProviderEvent]:
         stripped = line.strip()
