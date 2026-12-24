@@ -25,7 +25,7 @@
         <select id="runSelector" class="run-select" title="Select pipeline run">
           <option value="">No runs yet — click + New Run</option>
         </select>
-        <div class="metrics-pill" id="metricsPill" title="Total tokens & estimated cost">
+        <div class="metrics-pill" id="metricsPill" title="Tokens và chi phí ước tính theo giá API. Gói Pro không tính tiền thêm mà trừ vào hạn mức.">
           <span id="metricTokens">0 tok</span>
           <span class="sep">·</span>
           <span id="metricCost">$0.0000</span>
@@ -88,7 +88,7 @@
         <div class="inspector-meta" id="inspMeta">
           <div class="meta-cell"><span>Model</span><strong id="inspModel">—</strong></div>
           <div class="meta-cell"><span>Tokens</span><strong id="inspTokens">0</strong></div>
-          <div class="meta-cell"><span>Cost</span><strong id="inspCost">$0.0000</strong></div>
+          <div class="meta-cell"><span>Cost (ước tính)</span><strong id="inspCost">$0.0000</strong></div>
         </div>
 
         <div class="inspector-summary" id="inspSummary">
@@ -139,9 +139,19 @@
           <span>Execution Mode</span>
           <select id="inputRunMode">
             <option value="simulation">Simulation / Dry-Run (Real gates, real worktrees, real monitor script, 0 LLM cost)</option>
-            <option value="claude_cli">Claude Code CLI Live (Spawns `claude -p --output-format stream-json`)</option>
+            <option value="claude_cli">Claude Code Live (real agents on a `run/&lt;id&gt;` branch, uses your Claude quota)</option>
           </select>
           <small class="hint" id="claudeCliHint">Checking Claude CLI availability...</small>
+        </label>
+        <label class="field">
+          <span>Test Command (Live mode, required)</span>
+          <input type="text" id="inputTestCommand" placeholder="python3 -m unittest discover -s tests" />
+          <small class="hint">Runs on your machine, on code the agents wrote. Its exit code decides pass or fail.</small>
+        </label>
+        <label class="field">
+          <span>Budget in USD, estimated (Live mode)</span>
+          <input type="number" id="inputBudget" value="5" min="0.1" step="0.5" />
+          <small class="hint">Chi phí ước tính theo giá API. Gói Pro trừ vào hạn mức, không tính tiền thêm (trừ khi bạn bật extra usage); dùng API key thì là tiền thật.</small>
         </label>
         <label class="field">
           <span>Intent (`intent.md`)</span>

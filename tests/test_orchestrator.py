@@ -212,7 +212,9 @@ class TestHTTPServer(unittest.TestCase):
     def _status(self, method: str, path: str, headers: dict[str, str]) -> int:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         conn.request(method, path, body=b"{}" if method == "POST" else None, headers=headers)
-        status = conn.getresponse().status
+        response = conn.getresponse()
+        response.read()
+        status = response.status
         conn.close()
         return status
 

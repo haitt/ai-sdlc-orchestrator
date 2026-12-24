@@ -37,18 +37,20 @@ Thứ tự: P0 → P1 → P2 (Claude chạy thật) → P3 (Gemini chạy thật
 
 **Xong khi:** hai adapter parse đúng fixture trong unit test, và 4 câu hỏi trên có câu trả lời.
 
-## P2. Pipeline chạy thật với Claude
+## P2. Pipeline chạy thật với Claude (xong 2026-12-24)
 
-- [ ] Quyền theo vai: explore, review, security chỉ đọc; worktree được sửa file và chạy đúng các lệnh test đã khai báo. Hiện worktree không được cấp quyền nào.
-- [ ] Main session gọi model thật để viết `plan.md`, kèm danh sách task dạng JSON schema. Góp ý ở gate được đưa lại cho model.
-- [ ] Mỗi worktree nhận task từ plan, commit kết quả, rồi merge vào branch `run/<id>`. Gặp conflict thì dừng ở gate cho người xử lý.
-- [ ] Verifier chạy trên branch đã merge. Kết quả pass/fail lấy từ exit code của lệnh test do orchestrator tự chạy, không lấy từ lời model.
-- [ ] Review và security trả verdict theo schema. Fail thì quay lại bước code, tối đa 2 vòng.
-- [ ] Xử lý lỗi: đọc `stderr` song song (tránh treo), timeout mỗi bước, giới hạn chi phí mỗi run (`--max-budget-usd` cho từng lệnh), huỷ được cả process con.
-- [ ] Dọn worktree sau run.
-- [ ] Đổi chữ "deployed to prod" thành "release approved" cho đến khi có bước deploy (P6).
+- [x] Quyền theo vai: explore, review, security chỉ đọc; worktree được sửa file và chạy đúng các lệnh test đã khai báo. Hiện worktree không được cấp quyền nào.
+- [x] Main session gọi model thật để viết `plan.md`, kèm danh sách task dạng JSON schema. Góp ý ở gate được đưa lại cho model.
+- [x] Mỗi worktree nhận task từ plan, commit kết quả, rồi merge vào branch `run/<id>`. Gặp conflict thì dừng ở gate cho người xử lý.
+- [x] Verifier chạy trên branch đã merge. Kết quả pass/fail lấy từ exit code của lệnh test do orchestrator tự chạy, không lấy từ lời model.
+- [x] Review và security trả verdict theo schema. Fail thì quay lại bước code, tối đa 2 vòng.
+- [x] Xử lý lỗi: đọc `stderr` song song (tránh treo), timeout mỗi bước, giới hạn chi phí mỗi run (`--max-budget-usd` cho từng lệnh), huỷ được cả process con.
+- [x] Dọn worktree sau run.
+- [x] Đổi chữ "deployed to prod" thành "release approved" cho đến khi có bước deploy (P6).
 
 **Xong khi:** trên repo mẫu có một test đang fail, một run thật sửa được và test pass trên `run/<id>`.
+
+Đã đạt: run thật 60 giây, $0.22. Vòng sửa lỗi, merge conflict và huỷ run mới được kiểm bằng provider giả (`tests/test_live.py`).
 
 ## P3. Pipeline chạy thật với Antigravity
 

@@ -72,7 +72,7 @@ function fmtTokens(n) {
 }
 
 function fmtCost(c) {
-  return `$${Number(c || 0).toFixed(4)}`;
+  return `≈$${Number(c || 0).toFixed(4)}`;
 }
 
 /* ---------- Topology Rendering ---------- */
@@ -491,12 +491,18 @@ function bindEvents() {
     const mode = document.getElementById("inputRunMode").value;
     const intent_text = document.getElementById("inputIntent").value.trim();
     const simulate_anomaly = document.getElementById("inputSimAnomaly").checked;
+    const test_command = document.getElementById("inputTestCommand").value.trim();
+    const budget_usd = Number(document.getElementById("inputBudget").value);
 
-    document.getElementById("modalNewRun").classList.add("hidden");
     const run = await api("/api/runs", {
       method: "POST",
-      body: JSON.stringify({ title, repo_path, mode, intent_text, simulate_anomaly }),
+      body: JSON.stringify({ title, repo_path, mode, intent_text, simulate_anomaly, test_command, budget_usd }),
     });
+    if (run.error) {
+      alert(run.error);
+      return;
+    }
+    document.getElementById("modalNewRun").classList.add("hidden");
     await refreshRunsList(false);
     await loadRun(run.id);
   });

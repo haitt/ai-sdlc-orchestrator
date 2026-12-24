@@ -106,7 +106,7 @@ class TestClaudeProvider(unittest.TestCase):
             cmd = self.provider.build_command(req)
         self.assertIn("haiku", cmd)
         self.assertIn("--allowedTools", cmd)
-        self.assertIn("Read,Grep,Glob", cmd)
+        self.assertEqual(cmd[cmd.index("--allowedTools") + 1 :][:3], ["Read", "Grep", "Glob"])
         self.assertIn("--disallowedTools", cmd)
         self.assertIn("Write,Bash", cmd)
         self.assertIn("--json-schema", cmd)

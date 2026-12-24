@@ -94,11 +94,19 @@ class ClaudeProvider(BaseProvider):
             "--verbose",
         ]
 
+        if req.tools:
+            cmd.extend(["--tools", ",".join(req.tools)])
+        if req.permission_mode:
+            cmd.extend(["--permission-mode", req.permission_mode])
+        if req.isolated:
+            cmd.extend(["--strict-mcp-config", "--settings", json.dumps({"disableAllHooks": True})])
+
         allowed = list(req.allowed_tools)
         if req.read_only and not allowed:
             allowed = list(READ_ONLY_TOOLS)
         if allowed:
-            cmd.extend(["--allowedTools", ",".join(allowed)])
+            # One argument per rule: a Bash rule may itself contain commas.
+            cmd.extend(["--allowedTools", *allowed])
 
         if req.blocked_tools:
             cmd.extend(["--disallowedTools", ",".join(req.blocked_tools)])

@@ -76,6 +76,9 @@ class StepRequest:
     allowed_tools: list[str] = field(default_factory=list)
     blocked_tools: list[str] = field(default_factory=list)
     read_only: bool = False
+    tools: list[str] = field(default_factory=list)  # tools that exist at all
+    permission_mode: str | None = None
+    isolated: bool = False  # ignore MCP servers and hooks configured on this machine
     json_schema: dict[str, Any] | str | None = None
     timeout_seconds: float | None = None
     max_budget_usd: float | None = None
@@ -230,7 +233,10 @@ class BaseProvider(ABC):
         stderr_text = "".join(stderr_chunks).strip()
         result = self._aggregate_events(events, proc.returncode or 0, stderr_text)
         if result.exit_code != 0:
-            raise ProviderError(f"{self.name} exited with {result.exit_code}: {stderr_text[:300]}")
+            detail = stderr_text or next(
+                (str(e.raw.get("subtype") or e.text) for e in events if e.type == "result"), ""
+            )
+            raise ProviderError(f"{self.name} exited with {result.exit_code}: {detail[:300]}")
         return result
 
     def _aggregate_events(
@@ -274,8 +280,11 @@ class BaseProvider(ABC):
             out_tok = total_out_tok
 
         final_text = result_text if result_text is not None else "".join(text_parts).strip()
-        structured: Any = None
-        if final_text:
+        structured: Any = next(
+            (e.raw["structured_output"] for e in events if e.type == "result" and "structured_output" in e.raw),
+            None,
+        )
+        if structured is None and final_text:
             try:
                 structured = json.loads(final_text)
             except json.JSONDecodeError:

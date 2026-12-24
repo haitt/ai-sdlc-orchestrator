@@ -15,7 +15,12 @@ Công cụ điều phối và giám sát AI Agent theo thời gian thực dựa 
 
 3. **Chạy Pipeline độc lập (Simulation Mode & Claude CLI Live Mode)**
    - **Simulation / Dry-Run Mode**: Chạy toàn bộ vòng lặp 10 bước với **Human Approval Gates thật**, tạo **Git Worktree thật** (nếu target là Git repo), và chạy **script giám sát không dùng LLM (`scripts/monitor.py`)** mà không tốn token.
-   - **Claude CLI Live Mode**: Gọi trực tiếp `claude -p --model ... --output-format stream-json --verbose`, bóc tách từng tool call và lượng token theo thời gian thực.
+   - **Claude Code Live Mode**: agent thật chạy trên branch riêng. Cần repo Git đã có commit, **test command** và ngân sách (USD). Số USD là ước tính theo giá API: gói Pro trừ vào hạn mức, API key thì tính tiền thật.
+     - Kế hoạch do model viết, mỗi task chạy trong một worktree, kết quả merge vào `run/<id>`.
+     - Pass/fail lấy từ exit code của test command, sau đó review và security scan. Fail thì sửa lại tối đa 2 vòng.
+     - Không push, không deploy, không đụng vào branch hiện tại. Bạn tự merge `run/<id>`.
+     - Test command chạy trực tiếp trên máy bạn, với code do agent viết, không có sandbox.
+     - Worktree chỉ có file đã commit. Nếu test cần `node_modules`, `.venv`..., hãy đưa bước cài đặt vào test command.
 
 4. **Lưu vết kiểm toán (Audit Trail SQLite)**
    - Toàn bộ lịch sử run, event stream, quyết định duyệt gate và artifacts (`intent.md`, `spec.md`, `plan.md`, `worktree_a.diff`, `monitor_report.json`, `diagnosis_intent.md`) được lưu trong `.orchestrator/state.db`.

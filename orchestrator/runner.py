@@ -8,12 +8,16 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .config import PROJECT_ROOT, estimate_cost, find_claude_binary
+from . import gitops
+from .config import PROJECT_ROOT, estimate_cost
 from .db import StateStore
 from .event_bus import EventBus
+from .live import LivePipeline
+from .providers import get_provider
 from .worktree import create_worktree, get_worktree_diff
 
 
@@ -30,7 +34,8 @@ class PipelineRunner:
         self.workflow = workflow
         self._lock = threading.Lock()
         self._abort_flags: dict[str, threading.Event] = {}
-        self._active_procs: dict[str, list[subprocess.Popen[str]]] = {}
+        self._cancellers: dict[str, list[Callable[[], None]]] = {}
+        self.provider_factory = get_provider
 
     def start_run(
         self,
@@ -40,7 +45,26 @@ class PipelineRunner:
         mode: str = "simulation",
         intent_text: str = "",
         simulate_anomaly: bool = True,
+        test_command: str = "",
+        budget_usd: float = 5.0,
     ) -> dict[str, Any]:
+        if mode == "claude_cli":
+            # Fail before creating anything: a live run never falls back to simulation.
+            test_command = test_command.strip()
+            if not repo_path:
+                raise ValueError("A live run needs a target repository path.")
+            repo_path = str(Path(repo_path).expanduser().resolve())
+            gitops.require_repo_root(Path(repo_path))
+            if not test_command:
+                raise ValueError("A live run needs a test command.")
+            if not budget_usd > 0:
+                raise ValueError("Budget must be greater than zero.")
+            status = self.provider_factory("claude").check_status()
+            if not (status.installed and status.authenticated):
+                raise ValueError(f"Claude Code is not ready: {status.reason}")
+        elif mode != "simulation":
+            raise ValueError(f"Unknown mode: {mode}")
+
         run = self.store.create_run(
             title=title or "AI-Native SDLC Run",
             repo_path=repo_path or str(PROJECT_ROOT),
@@ -64,11 +88,11 @@ class PipelineRunner:
         abort_ev = threading.Event()
         with self._lock:
             self._abort_flags[run_id] = abort_ev
-            self._active_procs[run_id] = []
+            self._cancellers[run_id] = []
 
         t = threading.Thread(
             target=self._execute_pipeline,
-            args=(run_id, simulate_anomaly),
+            args=(run_id, simulate_anomaly, test_command, budget_usd),
             daemon=True,
             name=f"pipeline-{run_id}",
         )
@@ -80,12 +104,9 @@ class PipelineRunner:
             ev = self._abort_flags.get(run_id)
             if ev:
                 ev.set()
-            procs = list(self._active_procs.get(run_id, []))
-        for proc in procs:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            cancellers = list(self._cancellers.get(run_id, []))
+        for cancel in cancellers:
+            cancel()
         # Unblock any pending gates for this run
         run = self.store.get_run(run_id)
         if run:
@@ -97,6 +118,10 @@ class PipelineRunner:
         ev_rec = self.store.add_event(run_id, "main_session", "RUN_ABORTED", "Pipeline killed by operator.")
         self.bus.publish("event", ev_rec)
         self.bus.publish("run_updated", self.store.get_run(run_id) or {"id": run_id, "status": "aborted"})
+
+    def _add_canceller(self, run_id: str, cancel: Callable[[], None]) -> None:
+        with self._lock:
+            self._cancellers.setdefault(run_id, []).append(cancel)
 
     def _check_abort(self, run_id: str) -> None:
         ev = self._abort_flags.get(run_id)
@@ -147,120 +172,19 @@ class PipelineRunner:
             self._check_abort(run_id)
             res = self.bus.wait_for_gate(gate["id"], timeout=0.5)
             if res is not None:
+                self._check_abort(run_id)  # abort resolves gates as rejected
                 self.store.update_run_status(run_id, "running")
                 return res
-
-    def _run_claude_cli(
-        self,
-        run_id: str,
-        node_id: str,
-        prompt: str,
-        cwd: str,
-        model_key: str,
-        allowed_tools: list[str] | None = None,
-    ) -> str:
-        """Invoke real `claude -p --output-format stream-json` and stream tool calls + token usage."""
-        claude_bin = find_claude_binary()
-        if not claude_bin:
-            raise RuntimeError("Claude Code CLI binary (`claude`) not found in PATH.")
-
-        model_info = self.workflow.get("models", {}).get(model_key, {})
-        cli_model = model_info.get("cli_model") or "sonnet"
-
-        cmd = [
-            claude_bin,
-            "-p",
-            prompt,
-            "--model",
-            cli_model,
-            "--output-format",
-            "stream-json",
-            "--verbose",
-        ]
-        if allowed_tools:
-            cmd.extend(["--allowedTools", ",".join(allowed_tools)])
-
-        self._log(run_id, node_id, "CLI_SPAWN", f"Spawning: {' '.join(cmd[:6])} ... (cwd={cwd})")
-        proc = subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-        with self._lock:
-            self._active_procs.setdefault(run_id, []).append(proc)
-
-        collected_text: list[str] = []
-        assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            self._check_abort(run_id)
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                self._log(run_id, node_id, "STDOUT", line[:300])
-                continue
-
-            mtype = msg.get("type", "")
-            if mtype == "assistant":
-                content = (msg.get("message") or {}).get("content") or []
-                for block in content:
-                    if isinstance(block, dict):
-                        if block.get("type") == "tool_use":
-                            self._log(
-                                run_id,
-                                node_id,
-                                "TOOL_CALL",
-                                f"Tool `{block.get('name')}` called",
-                                {"input": block.get("input")},
-                            )
-                        elif block.get("type") == "text":
-                            txt = block.get("text", "")
-                            collected_text.append(txt)
-                            self._log(run_id, node_id, "ASSISTANT", txt[:280])
-            elif mtype == "result":
-                usage = msg.get("usage") or {}
-                in_tok = int(usage.get("input_tokens") or 0)
-                out_tok = int(usage.get("output_tokens") or 0)
-                cost = float(msg.get("total_cost_usd") or estimate_cost(self.workflow, model_key, in_tok, out_tok))
-                self._set_node(
-                    run_id,
-                    node_id,
-                    add_input_tokens=in_tok,
-                    add_output_tokens=out_tok,
-                    add_cost_usd=cost,
-                )
-                if msg.get("result"):
-                    collected_text.append(str(msg["result"]))
-
-        proc.wait()
-        if proc.returncode != 0:
-            err = proc.stderr.read() if proc.stderr else ""
-            raise RuntimeError(f"claude exited with {proc.returncode}: {err[:300]}")
-        return "\n".join(collected_text).strip()
 
     def _run_node_step(
         self,
         run_id: str,
         node_id: str,
-        mode: str,
-        repo_path: str,
         model_key: str,
-        prompt: str,
         sim_steps: list[tuple[str, str, int, int]],
-        allowed_tools: list[str] | None = None,
     ) -> str:
         self._check_abort(run_id)
         self._set_node(run_id, node_id, status="running", model=model_key)
-
-        if mode == "claude_cli":
-            output = self._run_claude_cli(run_id, node_id, prompt, repo_path, model_key, allowed_tools)
-            self._set_node(run_id, node_id, status="passed", summary="Completed via Claude CLI")
-            return output
 
         # Simulation / Dry-Run mode (deterministic realistic telemetry without burning tokens)
         outputs: list[str] = []
@@ -280,15 +204,19 @@ class PipelineRunner:
         self._set_node(run_id, node_id, status="passed")
         return "\n".join(outputs)
 
-    def _execute_pipeline(self, run_id: str, simulate_anomaly: bool) -> None:
+    def _execute_pipeline(
+        self, run_id: str, simulate_anomaly: bool, test_command: str, budget_usd: float
+    ) -> None:
         run = self.store.get_run(run_id)
         if not run:
             return
-        mode = run["mode"]
         repo_path = run["repo_path"]
-        intent = run["intent_text"]
 
         try:
+            if run["mode"] == "claude_cli":
+                LivePipeline(self, run, test_command=test_command, budget_usd=budget_usd).execute()
+                return
+
             # 1. HUMAN · PO / engineer approves intent.md & spec.md
             self._set_node(run_id, "human_intent", status="running", summary="Preparing intent.md & spec.md")
             self._log(run_id, "human_intent", "ARTIFACT_READY", "Drafted intent.md and spec.md for PO / Engineer sign-off.")
@@ -315,16 +243,12 @@ class PipelineRunner:
             explore_out = self._run_node_step(
                 run_id,
                 "explore",
-                mode,
-                repo_path,
                 "haiku",
-                f"Read-only exploration for intent: {intent}. List key files, modules, and test commands.",
                 [
                     ("TOOL_CALL", "Glob **/*.{py,ts,tsx,js} (read-only)", 1800, 320),
                     ("TOOL_CALL", "Grep symbols & entrypoints (Write/Edit blocked by guardrail)", 2400, 480),
                     ("REPORT", "Identified 4 target files and existing test suite.", 1100, 350),
                 ],
-                allowed_tools=["Read", "Grep", "Glob"],
             )
             self._emit_edge(run_id, "explore", "plan_md")
             self._emit_edge(run_id, "main_session", "plan_md")
@@ -390,10 +314,7 @@ class PipelineRunner:
                 return self._run_node_step(
                     run_id,
                     "worktree_a",
-                    mode,
-                    wt_a["path"],
                     "sonnet",
-                    f"Worktree A (Task 1): Implement core domain logic per plan.md for: {intent}",
                     [
                         ("WORKTREE", f"Isolated branch `{wt_a['branch']}` ready", 1200, 200),
                         ("TOOL_CALL", "Edit core module & add validation rules", 5400, 1450),
@@ -405,10 +326,7 @@ class PipelineRunner:
                 return self._run_node_step(
                     run_id,
                     "worktree_b",
-                    mode,
-                    wt_b["path"],
                     "sonnet",
-                    f"Worktree B (Task 2): Implement integration layer & tests per plan.md for: {intent}",
                     [
                         ("WORKTREE", f"Isolated branch `{wt_b['branch']}` ready", 1150, 190),
                         ("TOOL_CALL", "Edit API/handler layer & wire schema", 4900, 1320),
@@ -436,16 +354,12 @@ class PipelineRunner:
             self._run_node_step(
                 run_id,
                 "verifier",
-                mode,
-                repo_path,
                 "sonnet",
-                "Fresh-context verification: run full test suite and report pass/fail without editing code.",
                 [
                     ("FRESH_CONTEXT", "Started isolated verifier session (0 prior chat bias)", 1500, 220),
                     ("TOOL_CALL", "Bash: execute full test & lint suite", 2600, 510),
                     ("VERIFY_PASS", "✓ pass · 100% tests green, report-only check complete", 900, 260),
                 ],
-                allowed_tools=["Read", "Grep", "Glob", "Bash"],
             )
             self._set_node(run_id, "verifier", status="passed", summary="✓ pass · fresh context verified")
             self._emit_edge(run_id, "verifier", "code_review")
@@ -456,30 +370,22 @@ class PipelineRunner:
                 return self._run_node_step(
                     run_id,
                     "code_review",
-                    mode,
-                    repo_path,
                     "claude",
-                    "Perform standardized PR code review against spec.md and plan.md.",
                     [
                         ("PR_PASS", "Checked diff against plan.md & CLAUDE.md conventions", 3200, 680),
                         ("PR_DONE", "No blocking review findings on PR", 1100, 310),
                     ],
-                    allowed_tools=["Read", "Grep", "Glob"],
                 )
 
             def run_sec() -> str:
                 return self._run_node_step(
                     run_id,
                     "security_scan",
-                    mode,
-                    repo_path,
                     "mythos",
-                    "Run security scan for auth, injection, secrets, and unsafe commands.",
                     [
                         ("SEC_SCAN", "Scanning dependencies, secrets, and injection surfaces", 2800, 540),
                         ("SEC_DONE", "0 critical/high vulnerabilities detected", 950, 240),
                     ],
-                    allowed_tools=["Read", "Grep", "Glob"],
                 )
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -496,13 +402,13 @@ class PipelineRunner:
                 run_id,
                 "production_gate",
                 "production_gate",
-                "Agent stopped at `hook production-gate` before production deploy. Release manager must approve.",
+                "Agent stopped at `hook production-gate` before release. Release manager must approve.",
             )
             if rel_dec["decision"] != "approved":
                 self._set_node(run_id, "production_gate", status="rejected", summary="Release blocked by release mgr")
                 self.store.update_run_status(run_id, "rejected")
                 return
-            self._set_node(run_id, "production_gate", status="approved", summary="✓ approved · deployed to prod")
+            self._set_node(run_id, "production_gate", status="approved", summary="✓ release approved (simulated, nothing deployed)")
             self._set_node(run_id, "main_session", status="passed", summary="Orchestration cycle completed")
             self._emit_edge(run_id, "production_gate", "monitor_script")
 
@@ -530,15 +436,11 @@ class PipelineRunner:
             diag_out = self._run_node_step(
                 run_id,
                 "claude_headless",
-                mode,
-                repo_path,
                 "claude",
-                f"Headless diagnosis (`claude -p`): Analyze monitor report and draft next intent.md:\n{monitor_out}",
                 [
                     ("HEADLESS", "Triggered `claude -p · diagnose` from monitor alert", 1900, 410),
                     ("DIAGNOSIS", "Root cause: cache stampede under 3d load spike; drafted follow-up intent.md", 2300, 620),
                 ],
-                allowed_tools=["Read", "Grep", "Glob"],
             )
             self.store.save_artifact(
                 run_id,
@@ -558,10 +460,14 @@ class PipelineRunner:
         except PipelineAbortError:
             self.store.update_run_status(run_id, "aborted")
         except Exception as exc:
+            ev = self._abort_flags.get(run_id)
+            if ev and ev.is_set():  # a killed CLI surfaces as a provider error
+                self.store.update_run_status(run_id, "aborted")
+                return
             self._log(run_id, "main_session", "ERROR", f"Pipeline error: {exc}")
             self.store.update_run_status(run_id, "failed")
             self.bus.publish("run_updated", self.store.get_run(run_id) or {"id": run_id, "status": "failed"})
         finally:
             with self._lock:
                 self._abort_flags.pop(run_id, None)
-                self._active_procs.pop(run_id, None)
+                self._cancellers.pop(run_id, None)

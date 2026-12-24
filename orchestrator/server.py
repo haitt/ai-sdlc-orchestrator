@@ -218,13 +218,19 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/runs":
-                run = app.runner.start_run(
-                    title=str(body.get("title") or "AI-Native SDLC Run"),
-                    repo_path=str(body.get("repo_path") or PROJECT_ROOT),
-                    mode=str(body.get("mode") or "simulation"),
-                    intent_text=str(body.get("intent_text") or ""),
-                    simulate_anomaly=bool(body.get("simulate_anomaly", True)),
-                )
+                try:
+                    run = app.runner.start_run(
+                        title=str(body.get("title") or "AI-Native SDLC Run"),
+                        repo_path=str(body.get("repo_path") or ""),
+                        mode=str(body.get("mode") or "simulation"),
+                        intent_text=str(body.get("intent_text") or ""),
+                        simulate_anomaly=bool(body.get("simulate_anomaly", True)),
+                        test_command=str(body.get("test_command") or ""),
+                        budget_usd=float(body.get("budget_usd") or 5.0),
+                    )
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
                 self._send_json(run, HTTPStatus.CREATED)
                 return
 
