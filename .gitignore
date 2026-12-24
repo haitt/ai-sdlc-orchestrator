@@ -1,0 +1,6 @@
+.orchestrator/
+.orchestrator-worktrees/
+__pycache__/
+*.pyc
+.DS_Store
+.claude/settings.local.json*

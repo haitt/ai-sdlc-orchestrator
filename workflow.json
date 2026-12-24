@@ -1,0 +1,192 @@
+{
+  "name": "ai-native-sdlc",
+  "title": "CLAUDE CODE · AI SDLC · WHO DOES WHAT",
+  "subtitle": "monitoring is a script · no model involved",
+  "models": {
+    "opus": {
+      "label": "opus",
+      "cli_model": "claude-opus-4-6",
+      "color": "#a78bfa",
+      "input_per_1m": 15.0,
+      "output_per_1m": 75.0
+    },
+    "sonnet": {
+      "label": "sonnet",
+      "cli_model": "claude-sonnet-4-6",
+      "color": "#d9a066",
+      "input_per_1m": 3.0,
+      "output_per_1m": 15.0
+    },
+    "haiku": {
+      "label": "haiku",
+      "cli_model": "claude-haiku-4-5",
+      "color": "#58a6ff",
+      "input_per_1m": 0.8,
+      "output_per_1m": 4.0
+    },
+    "mythos": {
+      "label": "mythos",
+      "cli_model": "claude-opus-4-6",
+      "color": "#f472b6",
+      "input_per_1m": 15.0,
+      "output_per_1m": 75.0
+    },
+    "claude": {
+      "label": "claude",
+      "cli_model": "claude-sonnet-4-6",
+      "color": "#e58c5a",
+      "input_per_1m": 3.0,
+      "output_per_1m": 15.0
+    },
+    "human": {
+      "label": "human",
+      "cli_model": null,
+      "color": "#4ade80",
+      "input_per_1m": 0.0,
+      "output_per_1m": 0.0
+    },
+    "none": {
+      "label": "no model",
+      "cli_model": null,
+      "color": "#8b949e",
+      "input_per_1m": 0.0,
+      "output_per_1m": 0.0
+    }
+  },
+  "nodes": [
+    {
+      "id": "human_intent",
+      "title": "HUMAN · PO / engineer",
+      "subtitle": "approves intent.md, spec.md",
+      "badge": "human",
+      "model": "human",
+      "type": "human_gate",
+      "artifact": "intent.md",
+      "next": ["main_session"]
+    },
+    {
+      "id": "main_session",
+      "title": "MAIN SESSION",
+      "subtitle": "orchestrator · reads CLAUDE.md, delegates",
+      "badge": "OPUS · plan",
+      "code_badge": "SONNET · code",
+      "model": "opus",
+      "code_model": "sonnet",
+      "type": "orchestrator",
+      "allowed_tools": ["Read", "Grep", "Glob", "Agent", "Task"],
+      "next": ["explore", "plan_md"]
+    },
+    {
+      "id": "explore",
+      "title": "Explore",
+      "subtitle": "explores code, read-only",
+      "badge": "haiku *",
+      "model": "haiku",
+      "type": "agent",
+      "read_only": true,
+      "allowed_tools": ["Read", "Grep", "Glob"],
+      "blocked_tools": ["Write", "Edit", "MultiEdit", "Bash"],
+      "next": ["plan_md"]
+    },
+    {
+      "id": "plan_md",
+      "title": "plan.md",
+      "subtitle": "files · order · risks",
+      "badge": "eng approves",
+      "model": "human",
+      "type": "human_gate",
+      "artifact": "plan.md",
+      "next": ["worktree_a", "worktree_b"]
+    },
+    {
+      "id": "worktree_a",
+      "title": "worktree A",
+      "subtitle": "codes task 1",
+      "badge": "sonnet",
+      "model": "sonnet",
+      "type": "worktree_agent",
+      "worktree_branch": "agent/task-1",
+      "allowed_tools": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"],
+      "next": ["verifier"]
+    },
+    {
+      "id": "worktree_b",
+      "title": "worktree B",
+      "subtitle": "codes task 2",
+      "badge": "sonnet",
+      "model": "sonnet",
+      "type": "worktree_agent",
+      "worktree_branch": "agent/task-2",
+      "allowed_tools": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"],
+      "next": ["verifier"]
+    },
+    {
+      "id": "verifier",
+      "title": "verifier · test",
+      "subtitle": "fresh context, report only",
+      "badge": "inherit",
+      "model": "sonnet",
+      "type": "verifier",
+      "fresh_context": true,
+      "report_only": true,
+      "allowed_tools": ["Read", "Grep", "Glob", "Bash"],
+      "blocked_tools": ["Write", "Edit"],
+      "next": ["code_review", "security_scan"]
+    },
+    {
+      "id": "code_review",
+      "title": "Code Review · PR",
+      "subtitle": "same passes on every PR",
+      "badge": "Claude",
+      "model": "claude",
+      "type": "agent",
+      "read_only": true,
+      "next": ["production_gate"]
+    },
+    {
+      "id": "security_scan",
+      "title": "Security scan",
+      "subtitle": "scheduled scans",
+      "badge": "Mythos 5",
+      "model": "mythos",
+      "type": "agent",
+      "read_only": true,
+      "next": ["production_gate"]
+    },
+    {
+      "id": "production_gate",
+      "title": "hook production-gate",
+      "subtitle": "agent stops at the gate",
+      "badge": "release mgr",
+      "model": "human",
+      "type": "hook_gate",
+      "protected_patterns": [
+        "git push.*(main|master|prod)",
+        "deploy",
+        "kubectl apply",
+        "terraform apply",
+        "npm publish"
+      ],
+      "next": ["monitor_script"]
+    },
+    {
+      "id": "monitor_script",
+      "title": "monitor script",
+      "subtitle": "1d · 2d · 3d",
+      "badge": "no model",
+      "model": "none",
+      "type": "script",
+      "script": "scripts/monitor.py",
+      "next": ["claude_headless"]
+    },
+    {
+      "id": "claude_headless",
+      "title": "Claude headless",
+      "subtitle": "claude -p · diagnose",
+      "badge": "Claude",
+      "model": "claude",
+      "type": "headless_agent",
+      "next": ["human_intent"]
+    }
+  ]
+}

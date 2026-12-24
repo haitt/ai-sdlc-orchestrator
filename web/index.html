@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta name="orchestrator-token" content="__ORCHESTRATOR_TOKEN__" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI SDLC Orchestrator · Live Control Plane</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top macOS Terminal Chrome & Control Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="traffic-lights">
+          <span class="dot dot-red"></span>
+          <span class="dot dot-yellow"></span>
+          <span class="dot dot-green"></span>
+        </div>
+        <span class="window-title" id="windowTitle">~/ai-sdlc — claude · control plane</span>
+        <span class="sse-pill" id="sseStatus">● CONNECTING</span>
+      </div>
+
+      <div class="topbar-center">
+        <select id="runSelector" class="run-select" title="Select pipeline run">
+          <option value="">No runs yet — click + New Run</option>
+        </select>
+        <div class="metrics-pill" id="metricsPill" title="Total tokens & estimated cost">
+          <span id="metricTokens">0 tok</span>
+          <span class="sep">·</span>
+          <span id="metricCost">$0.0000</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn btn-primary" id="btnNewRun">+ New Run</button>
+        <button class="btn btn-ghost" id="btnTestHook" title="Send a live PreToolUse hook test">⚡ Test Hook</button>
+        <button class="btn btn-ghost" id="btnHooksModal" title="Configure Claude Code HTTP hooks">⚙ Hooks</button>
+        <button class="btn btn-danger" id="btnKillRun" disabled title="Abort active run">■ Kill</button>
+      </div>
+    </header>
+
+    <!-- Pending Human Gate Alert Banner -->
+    <div class="gate-banner hidden" id="gateBanner">
+      <div class="gate-banner-info">
+        <span class="gate-badge">HUMAN GATE</span>
+        <span id="gateBannerText">Waiting for approval...</span>
+      </div>
+      <div class="gate-banner-actions">
+        <input type="text" id="gateBannerNote" class="gate-input" placeholder="Optional note or feedback..." />
+        <button class="btn btn-approve" id="btnBannerApprove">✓ Approve</button>
+        <button class="btn btn-reject" id="btnBannerReject">✕ Request Changes</button>
+      </div>
+    </div>
+
+    <!-- Main Workspace: Left Topology Canvas + Right Inspector Drawer -->
+    <main class="workspace">
+      <section class="canvas-pane">
+        <div class="canvas-header">
+          <h1 class="canvas-title">CLAUDE CODE &nbsp;·&nbsp; AI SDLC &nbsp;·&nbsp; WHO DOES WHAT</h1>
+          <div class="legend">
+            <span><i class="swatch" style="background:var(--c-opus)"></i>opus</span>
+            <span><i class="swatch" style="background:var(--c-sonnet)"></i>sonnet</span>
+            <span><i class="swatch" style="background:var(--c-haiku)"></i>haiku</span>
+            <span><i class="swatch" style="background:var(--c-mythos)"></i>mythos</span>
+            <span><i class="swatch" style="background:var(--c-claude)"></i>claude</span>
+            <span><i class="swatch" style="background:var(--c-human)"></i>human</span>
+          </div>
+          <div class="canvas-subtitle" id="canvasSubtitle">monitoring is a script · no model involved</div>
+        </div>
+
+        <div class="topology-wrap" id="topologyWrap">
+          <svg class="edges-svg" id="edgesSvg" viewBox="0 0 820 820" preserveAspectRatio="xMidYMin meet"></svg>
+          <div class="nodes-layer" id="nodesLayer"></div>
+        </div>
+      </section>
+
+      <!-- Right Inspector Drawer -->
+      <aside class="inspector-pane">
+        <div class="inspector-header">
+          <div>
+            <div class="inspector-kicker" id="inspKicker">NODE INSPECTOR</div>
+            <h2 class="inspector-title" id="inspTitle">Select a node</h2>
+          </div>
+          <span class="status-chip status-idle" id="inspStatus">idle</span>
+        </div>
+
+        <div class="inspector-meta" id="inspMeta">
+          <div class="meta-cell"><span>Model</span><strong id="inspModel">—</strong></div>
+          <div class="meta-cell"><span>Tokens</span><strong id="inspTokens">0</strong></div>
+          <div class="meta-cell"><span>Cost</span><strong id="inspCost">$0.0000</strong></div>
+        </div>
+
+        <div class="inspector-summary" id="inspSummary">
+          Click any stage on the SDLC graph to inspect live tool calls, artifacts, git diffs, and approval gates.
+        </div>
+
+        <div class="tabs">
+          <button class="tab active" data-tab="stream">Live Stream</button>
+          <button class="tab" data-tab="artifacts">Artifacts &amp; Diff</button>
+          <label class="filter-toggle">
+            <input type="checkbox" id="chkFilterNode" />
+            <span>Node only</span>
+          </label>
+        </div>
+
+        <div class="tab-panel active" id="panelStream">
+          <div class="event-log" id="eventLog"></div>
+        </div>
+
+        <div class="tab-panel" id="panelArtifacts">
+          <div class="artifact-bar">
+            <select id="artifactSelector" class="artifact-select"></select>
+            <button class="btn btn-sm btn-ghost" id="btnSaveArtifact">Save</button>
+          </div>
+          <textarea id="artifactEditor" class="artifact-editor" spellcheck="false" placeholder="No artifacts yet..."></textarea>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Modal: New Run -->
+  <div class="modal-backdrop hidden" id="modalNewRun">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Start AI-Native SDLC Run</h3>
+        <button class="modal-close" data-close="modalNewRun">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Run Title</span>
+          <input type="text" id="inputRunTitle" value="claims-portal · feature delivery" />
+        </label>
+        <label class="field">
+          <span>Target Repository Path</span>
+          <input type="text" id="inputRepoPath" placeholder="/Users/..." />
+        </label>
+        <label class="field">
+          <span>Execution Mode</span>
+          <select id="inputRunMode">
+            <option value="simulation">Simulation / Dry-Run (Real gates, real worktrees, real monitor script, 0 LLM cost)</option>
+            <option value="claude_cli">Claude Code CLI Live (Spawns `claude -p --output-format stream-json`)</option>
+          </select>
+          <small class="hint" id="claudeCliHint">Checking Claude CLI availability...</small>
+        </label>
+        <label class="field">
+          <span>Intent (`intent.md`)</span>
+          <textarea id="inputIntent" rows="3">Add automated claim validation rule with unit tests, PR review, and safe production rollout.</textarea>
+        </label>
+        <label class="checkbox-field">
+          <input type="checkbox" id="inputSimAnomaly" checked />
+          <span>Trigger 3d monitor anomaly to demonstrate `Claude headless` → `HUMAN` feedback loop</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" data-close="modalNewRun">Cancel</button>
+        <button class="btn btn-primary" id="btnConfirmNewRun">▶ Launch Pipeline</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Claude Code Hooks Setup -->
+  <div class="modal-backdrop hidden" id="modalHooks">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3>Claude Code HTTP Hooks Integration</h3>
+        <button class="modal-close" data-close="modalHooks">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Connect any local repository's Claude Code session directly to this Control Plane.
+          Every <code>PreToolUse</code>, <code>SubagentStart</code>, <code>WorktreeCreate</code>, and <code>PostModelSwitch</code> event streams here in real time, and production deploys hard-stop at <code>hook production-gate</code>.
+        </p>
+        <div class="install-row">
+          <input type="text" id="inputHookRepoPath" placeholder="/path/to/your/repo" />
+          <button class="btn btn-primary" id="btnInstallHooks">Install into .claude/settings.local.json</button>
+        </div>
+        <div class="install-result hidden" id="installHooksResult"></div>
+        <pre class="code-box" id="hooksJsonPreview">Loading...</pre>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btnCopyHooks">Copy JSON</button>
+        <button class="btn btn-ghost" data-close="modalHooks">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
