@@ -681,3 +681,18 @@ html, body {
   align-items: center;
   gap: 4px;
 }
+
+.tier-grid { grid-template-columns: 1fr; }
+.tier-grid label > span { min-width: 56px; }
+.tier-grid select:first-of-type { flex: 1; min-width: 0; }
+.override-row select { max-width: 160px; }
+
+/* Tall forms: header and footer stay put, the body scrolls. */
+.modal { display: flex; flex-direction: column; max-height: 92vh; }
+.modal-header, .modal-footer { flex-shrink: 0; }
+.modal-body { overflow-y: auto; min-height: 0; }
+.modal-body > * { flex-shrink: 0; }
+
+/* Long provider · model labels wrap under the title instead of spilling out. */
+.node-top { flex-wrap: wrap; row-gap: 4px; }
+.node-badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

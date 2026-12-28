@@ -185,7 +185,7 @@ class TestAntigravityProvider(unittest.TestCase):
         settings_idx = cmd.index("--settings") + 1
         settings = json.loads(cmd[settings_idx])
         self.assertEqual(settings["permissions"]["allow"], ["write_file(*)", "run_command(pytest *)"])
-        self.assertEqual(settings["permissions"]["deny"], ["run_command(git push *)"])
+        self.assertEqual(settings["permissions"]["deny"], ["run_command(git push *)", "command(*)"])
 
 
 class TestWorkflowTiersAndRegistry(unittest.TestCase):

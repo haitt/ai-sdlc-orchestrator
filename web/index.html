@@ -17,7 +17,7 @@
           <span class="dot dot-yellow"></span>
           <span class="dot dot-green"></span>
         </div>
-        <span class="window-title" id="windowTitle">~/ai-sdlc — claude · control plane</span>
+        <span class="window-title" id="windowTitle">~/ai-sdlc — control plane</span>
         <span class="sse-pill" id="sseStatus">● CONNECTING</span>
       </div>
 
@@ -64,13 +64,14 @@
     <main class="workspace">
       <section class="canvas-pane">
         <div class="canvas-header">
-          <h1 class="canvas-title">CLAUDE CODE &nbsp;·&nbsp; AI SDLC &nbsp;·&nbsp; WHO DOES WHAT</h1>
+          <h1 class="canvas-title">AI SDLC &nbsp;·&nbsp; WHO DOES WHAT</h1>
           <div class="legend">
             <span><i class="swatch" style="background:var(--c-opus)"></i>opus</span>
             <span><i class="swatch" style="background:var(--c-sonnet)"></i>sonnet</span>
             <span><i class="swatch" style="background:var(--c-haiku)"></i>haiku</span>
             <span><i class="swatch" style="background:var(--c-mythos)"></i>mythos</span>
             <span><i class="swatch" style="background:var(--c-claude)"></i>claude</span>
+            <span><i class="swatch" style="background:#4ade80"></i>agy</span>
             <span><i class="swatch" style="background:var(--c-human)"></i>human</span>
           </div>
           <div class="canvas-subtitle" id="canvasSubtitle">monitoring is a script · no model involved</div>
@@ -146,7 +147,7 @@
           <span>Execution Mode</span>
           <select id="inputRunMode">
             <option value="simulation">Simulation / Dry-Run (Real gates, real worktrees, real monitor script, 0 LLM cost)</option>
-            <option value="live">Live Mode (real agents on a `run/&lt;id&gt;` branch)</option>
+            <option value="live" selected>Live Mode (real agents on a `run/&lt;id&gt;` branch)</option>
           </select>
           <small class="hint" id="claudeCliHint">Checking providers...</small>
         </label>
@@ -155,12 +156,12 @@
           <div class="provider-cards" id="providerCards"></div>
         </div>
         <div class="field">
-          <span>Model per Tier</span>
+          <span>Model per Tier (effort)</span>
           <div class="tier-grid">
-            <label><span>plan</span><select id="tierModelPlan"></select></label>
-            <label><span>code</span><select id="tierModelCode"></select></label>
-            <label><span>explore</span><select id="tierModelExplore"></select></label>
-            <label><span>review</span><select id="tierModelReview"></select></label>
+            <label><span>plan</span><select id="tierModelPlan"></select><select id="tierEffortPlan"></select></label>
+            <label><span>code</span><select id="tierModelCode"></select><select id="tierEffortCode"></select></label>
+            <label><span>explore</span><select id="tierModelExplore"></select><select id="tierEffortExplore"></select></label>
+            <label><span>review</span><select id="tierModelReview"></select><select id="tierEffortReview"></select></label>
           </div>
         </div>
         <details class="field overrides-box">

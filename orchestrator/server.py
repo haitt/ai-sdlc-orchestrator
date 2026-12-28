@@ -180,7 +180,7 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                     models = []
                     if st.installed and st.authenticated:
                         try:
-                            models = [{"id": m.id, "label": m.label, "tier": m.tier} for m in prov.list_models()]
+                            models = [{"id": m.id, "label": m.label, "tier": m.tier, "efforts": m.efforts} for m in prov.list_models()]
                         except Exception:
                             models = []
                     providers_info[pname] = {
@@ -288,10 +288,13 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                     if not (st.installed and st.authenticated):
                         self._send_json({"error": f"Provider {new_provider!r} is not ready: {st.reason}"}, HTTPStatus.BAD_REQUEST)
                         return
+                tier_models = body.get("tier_models") if isinstance(body.get("tier_models"), dict) else None
+                if tier_models is None and new_provider and new_provider != run.get("provider"):
+                    tier_models = {}  # the old provider's model names don't carry over
                 updated = app.store.update_run_provider_config(
                     run_id,
                     provider=new_provider or None,
-                    tier_models=body.get("tier_models") if isinstance(body.get("tier_models"), dict) else None,
+                    tier_models=tier_models,
                     node_overrides=body.get("node_overrides") if isinstance(body.get("node_overrides"), dict) else None,
                 )
                 ev = app.store.add_event(

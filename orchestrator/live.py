@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from . import gitops
 from .config import PROJECT_ROOT
 from .providers import ProviderEvent, StepRequest, StepResult
+from .providers.base import split_effort
 
 if TYPE_CHECKING:
     from .runner import PipelineRunner
@@ -196,7 +197,12 @@ class LivePipeline:
         if prov_name != "claude" and remaining_tokens <= 0:
             raise RunStopped("failed", node, f"Token budget of {self.token_budget:,} is used up.")
 
-        model = str(override.get("model") or self.tier_models.get(tier) or provider.resolve_tier(tier))
+        # A tier choice belongs to the run's provider; it means nothing to the other CLI.
+        tier_name, tier_effort = split_effort(self.tier_models.get(tier, "") if prov_name == self.provider_name else "")
+        own_name, own_effort = split_effort(str(override.get("model") or ""))
+        name = own_name or tier_name or provider.resolve_tier(tier)
+        effort = own_effort or ("" if own_name else tier_effort)
+        model = f"{name}@{effort}" if effort else name
         self._node(node, status="running", provider=prov_name, model=model, summary=f"Running {prov_name}/{model}...")
 
         allowed: list[str] = []

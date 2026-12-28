@@ -33,7 +33,7 @@ class TestP3AntigravityPipeline(unittest.TestCase):
         self.assertIn("view_file(*)", ro["permissions"]["allow"])
         self.assertIn("write_file(*)", ro["permissions"]["deny"])
         self.assertIn("run_command(*)", ro["permissions"]["deny"])
-        self.assertTrue(ro["disableAllHooks"])
+        self.assertNotIn("disableAllHooks", ro)  # agy 1.6.4 rejects it
 
         rw = self.provider._build_settings(
             StepRequest(

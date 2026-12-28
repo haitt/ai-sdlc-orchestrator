@@ -10,10 +10,12 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .base import BaseProvider, ModelInfo, ProviderEvent, ProviderStatus, StepRequest
+from .base import BaseProvider, ModelInfo, ProviderEvent, ProviderStatus, StepRequest, split_effort
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9._-]+)\s{2,}(.+)$")
+MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9._-]+)(?:\t|\s{2,})\s*(.+)$")
+
+NO_SHELL_NOTE = "Shell commands are disabled in this step. Do not call run_command; use the file tools."
 
 READ_ONLY_AGY_TOOLS = ["view_file", "grep_search", "find_by_name", "list_dir"]
 WRITE_AGY_TOOLS = ["write_file", "replace_file_content", "multi_replace_file_content"]
@@ -153,16 +155,20 @@ class AntigravityProvider(BaseProvider):
         if not binary:
             raise RuntimeError("Antigravity CLI (`agy`) not found in PATH.")
 
-        model = req.model or self.resolve_tier(req.tier or "code")
+        model, effort = split_effort(req.model or "")
+        model = model or self.resolve_tier(req.tier or "code")
         cmd = [
             binary,
             "-p",
-            req.prompt,
+            f"{req.prompt}\n\n{NO_SHELL_NOTE}",
             "--model",
             model,
             "--output-format",
             "stream-json",
         ]
+
+        if effort:
+            cmd.extend(["--effort", effort])
 
         if req.timeout_seconds and req.timeout_seconds > 0:
             cmd.extend(["--print-timeout", f"{int(req.timeout_seconds)}s"])
@@ -216,6 +222,11 @@ class AntigravityProvider(BaseProvider):
         for blocked in req.blocked_tools:
             deny_rules.extend(self._translate_rule(blocked))
 
+        # agy runs shell commands headless unless denied, its rule name is `command` (not the
+        # tool name), and it cannot allow just the test command. So agents get no shell at all;
+        # the orchestrator runs the tests itself.
+        deny_rules.append("command(*)")
+
         # Deduplicate preserving order
         allow_rules = list(dict.fromkeys(allow_rules))
         deny_rules = list(dict.fromkeys(deny_rules))
@@ -228,8 +239,7 @@ class AntigravityProvider(BaseProvider):
             perms["deny"] = deny_rules
         if perms:
             settings["permissions"] = perms
-        if req.isolated:
-            settings["disableAllHooks"] = True
+        # `req.isolated` has no agy equivalent: agy rejects unknown settings and has none that turns hooks off.
         return settings
 
     def parse_stream_line(self, line: str) -> list[ProviderEvent]:
@@ -292,7 +302,8 @@ class AntigravityProvider(BaseProvider):
                 elif state == "ERROR":
                     err_obj = tinfo.get("error") or {}
                     err_msg = str(err_obj.get("message") or tinfo.get("output") or "Tool error")
-                    if "permission" in err_msg.lower() or "denied" in err_msg.lower():
+                    # A blocked shell command is our deny rule working, not a failed step.
+                    if tool_name != "run_command" and ("permission" in err_msg.lower() or "denied" in err_msg.lower()):
                         events.append(
                             ProviderEvent(
                                 type="permission_denied",

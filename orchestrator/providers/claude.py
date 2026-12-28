@@ -7,7 +7,7 @@ import subprocess
 from typing import Any
 
 from ..config import find_claude_binary
-from .base import BaseProvider, ModelInfo, ProviderEvent, ProviderStatus, StepRequest
+from .base import BaseProvider, ModelInfo, ProviderEvent, ProviderStatus, StepRequest, split_effort
 
 CLAUDE_TIER_MAP: dict[str, str] = {
     "plan": "opus",
@@ -16,10 +16,29 @@ CLAUDE_TIER_MAP: dict[str, str] = {
     "review": "sonnet",
 }
 
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+NO_XHIGH = ["low", "medium", "high", "max"]
+
 CLAUDE_MODELS: list[ModelInfo] = [
-    ModelInfo(id="opus", label="Claude Opus (alias)", tier="plan"),
-    ModelInfo(id="sonnet", label="Claude Sonnet (alias)", tier="code"),
-    ModelInfo(id="haiku", label="Claude Haiku (alias)", tier="explore"),
+    ModelInfo(id="opus", label="Opus (mới nhất)", tier="plan", efforts=EFFORTS),
+    ModelInfo(id="sonnet", label="Sonnet (mới nhất)", tier="code", efforts=EFFORTS),
+    ModelInfo(id="haiku", label="Haiku (mới nhất)", tier="explore", efforts=EFFORTS),
+    ModelInfo(id="claude-opus-5-6", label="Opus 5.6", efforts=EFFORTS),
+    ModelInfo(id="claude-opus-5-5", label="Opus 5.5", efforts=EFFORTS),
+    ModelInfo(id="claude-opus-5", label="Opus 5", efforts=EFFORTS),
+    ModelInfo(id="claude-opus-4-8", label="Opus 4.8", efforts=EFFORTS),
+    ModelInfo(id="claude-opus-4-7", label="Opus 4.7", efforts=EFFORTS),
+    ModelInfo(id="claude-opus-4-6", label="Opus 4.6", efforts=NO_XHIGH),
+    ModelInfo(id="claude-opus-4-5", label="Opus 4.5 (ngừng 22/01/2027)", efforts=["low", "medium", "high"]),
+    ModelInfo(id="claude-sonnet-5-6", label="Sonnet 5.6", efforts=EFFORTS),
+    ModelInfo(id="claude-sonnet-5-5", label="Sonnet 5.5", efforts=EFFORTS),
+    ModelInfo(id="claude-sonnet-5", label="Sonnet 5", efforts=EFFORTS),
+    ModelInfo(id="claude-sonnet-4-6", label="Sonnet 4.6", efforts=NO_XHIGH),
+    ModelInfo(id="claude-haiku-5-5", label="Haiku 5.5", efforts=EFFORTS),
+    ModelInfo(id="claude-haiku-4-5", label="Haiku 4.5"),
+    ModelInfo(id="claude-fable-5-2", label="Fable 5.2 (cần usage credits)", efforts=EFFORTS),
+    ModelInfo(id="claude-fable-5-1", label="Fable 5.1 (cần usage credits)", efforts=EFFORTS),
+    ModelInfo(id="claude-fable-5", label="Fable 5 (cần usage credits)", efforts=EFFORTS),
 ]
 
 READ_ONLY_TOOLS = ["Read", "Grep", "Glob"]
@@ -82,7 +101,8 @@ class ClaudeProvider(BaseProvider):
         if not binary:
             raise RuntimeError("Claude Code CLI (`claude`) not found in PATH.")
 
-        model = req.model or self.resolve_tier(req.tier or "code")
+        model, effort = split_effort(req.model or "")
+        model = model or self.resolve_tier(req.tier or "code")
         cmd = [
             binary,
             "-p",
@@ -93,6 +113,9 @@ class ClaudeProvider(BaseProvider):
             "stream-json",
             "--verbose",
         ]
+
+        if effort:
+            cmd.extend(["--effort", effort])
 
         if req.tools:
             cmd.extend(["--tools", ",".join(req.tools)])

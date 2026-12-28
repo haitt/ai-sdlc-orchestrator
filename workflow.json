@@ -190,8 +190,8 @@
     },
     {
       "id": "claude_headless",
-      "title": "Claude headless",
-      "subtitle": "claude -p · diagnose",
+      "title": "Headless",
+      "subtitle": "diagnose sau release",
       "badge": "Claude",
       "model": "claude",
       "tier": "code",

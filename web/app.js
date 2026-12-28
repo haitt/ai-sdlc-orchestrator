@@ -119,6 +119,28 @@ function pulseEdge(fromId, toId) {
   requestAnimationFrame(frame);
 }
 
+// What actually does (or will do) this node's work. The labels in workflow.json describe the
+// Claude playbook, so they are only used for the steps no model runs.
+function nodeLabel(wfNode, ns) {
+  const grey = "#8b949e";
+  if (wfNode.id === "verifier") return { badge: "exit code", color: grey };
+  if (!wfNode.tier) return { badge: wfNode.badge || wfNode.model || "none", color: grey };
+
+  const run = state.currentRun;
+  if (!run) return { badge: wfNode.tier, color: grey };
+  if (run.mode === "simulation") return { badge: "mô phỏng · không gọi model", color: grey };
+
+  const override = (run.node_overrides || {})[wfNode.id] || {};
+  const started = Boolean(ns.status && ns.status !== "idle");
+  const provider = (started && ns.provider) || override.provider || run.provider || "claude";
+  const planned =
+    override.model || (provider === run.provider ? (run.tier_models || {})[wfNode.tier] : "") || "auto";
+  const model = (started && ns.model) || planned;
+  const family = model.split("@")[0].replace(/^claude-/, "").split("-")[0];
+  const color = provider === "antigravity" ? "#4ade80" : MODEL_COLORS[family] || MODEL_COLORS.claude || grey;
+  return { badge: `${provider === "antigravity" ? "agy" : provider} · ${model}`, color };
+}
+
 function renderNodes() {
   const container = document.getElementById("nodesLayer");
   if (!state.workflow) return;
@@ -131,11 +153,7 @@ function renderNodes() {
     if (!pos) continue;
     const ns = runNodes[wfNode.id] || {};
     const status = ns.status || "idle";
-    const provider = ns.provider || (state.currentRun && state.currentRun.provider) || "";
-    const model = ns.model || wfNode.model || "none";
-    const baseBadge = ns.badge || wfNode.badge || model;
-    const badge = provider && !["human", "none"].includes(model) ? `${provider} · ${model}` : baseBadge;
-    const color = MODEL_COLORS[model] || (provider === "antigravity" ? "#4ade80" : "#8b949e");
+    const { badge, color } = nodeLabel(wfNode, ns);
 
     const card = document.createElement("div");
     card.className = `node-card status-${status}` + (state.selectedNodeId === wfNode.id ? " selected" : "");
@@ -188,8 +206,7 @@ function renderInspector() {
   statusEl.textContent = status.replace("_", " ");
   statusEl.className = `status-chip status-${status}`;
 
-  const inspProv = ns.provider ? `${ns.provider} · ` : "";
-  document.getElementById("inspModel").textContent = `${inspProv}${ns.model || ns.badge || wfNode.badge || wfNode.model || "none"}`;
+  document.getElementById("inspModel").textContent = nodeLabel(wfNode, ns).badge;
   const totalTok = (ns.input_tokens || 0) + (ns.output_tokens || 0);
   document.getElementById("inspTokens").textContent = fmtTokens(totalTok);
   document.getElementById("inspCost").textContent = fmtCost(ns.cost_usd || 0);
@@ -340,7 +357,7 @@ function connectSSE() {
   state.sse = es;
 
   es.addEventListener("connected", () => {
-    pill.textContent = "● LIVE";
+    pill.textContent = "● connected";
     pill.classList.add("live");
   });
 
@@ -509,18 +526,21 @@ function bindEvents() {
     const repo_path = document.getElementById("inputRepoPath").value.trim();
     const mode = document.getElementById("inputRunMode").value;
     const provider = state.selectedProvider;
-    const tier_models = {
-      plan: document.getElementById("tierModelPlan").value,
-      code: document.getElementById("tierModelCode").value,
-      explore: document.getElementById("tierModelExplore").value,
-      review: document.getElementById("tierModelReview").value,
-    };
+    const withEffort = (model, effort) => (effort ? `${model}@${effort}` : model);
+    const tier_models = {};
+    for (const tier of ["Plan", "Code", "Explore", "Review"]) {
+      tier_models[tier.toLowerCase()] = withEffort(
+        document.getElementById(`tierModel${tier}`).value,
+        document.getElementById(`tierEffort${tier}`).value,
+      );
+    }
     const node_overrides = {};
     document.querySelectorAll(".override-row").forEach((row) => {
       const nid = row.dataset.nodeId;
       const p = row.querySelector(".ov-provider").value;
       const m = row.querySelector(".ov-model").value;
-      if (p) node_overrides[nid] = { provider: p, ...(m ? { model: m } : {}) };
+      const model = withEffort(m, row.querySelector(".ov-effort").value);
+      if (p) node_overrides[nid] = { provider: p, ...(model ? { model } : {}) };
     });
     const intent_text = document.getElementById("inputIntent").value.trim();
     const simulate_anomaly = document.getElementById("inputSimAnomaly").checked;
@@ -580,6 +600,29 @@ function bindEvents() {
   });
 }
 
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+// Group by family so long lists stay readable ("Gemini Neon (High)" -> group "Gemini Neon").
+function fillModelSelect(sel, models, autoLabel) {
+  const groups = new Map();
+  for (const m of models) {
+    const label = m.label || m.id;
+    const family = label.replace(/\s*\(.*\)$/, "").replace(/\s+[\d.]+$/, "");
+    if (!groups.has(family)) groups.set(family, []);
+    groups.get(family).push(`<option value="${escapeHtml(m.id)}">${escapeHtml(label)}</option>`);
+  }
+  sel.innerHTML =
+    `<option value="">${escapeHtml(autoLabel)}</option>` +
+    [...groups].map(([name, opts]) => `<optgroup label="${escapeHtml(name)}">${opts.join("")}</optgroup>`).join("");
+}
+
+function fillEffortSelect(sel, efforts) {
+  const previous = sel.value;
+  sel.innerHTML = `<option value="">Effort: auto</option>` + efforts.map((e) => `<option value="${e}">${e}</option>`).join("");
+  sel.value = efforts.includes(previous) ? previous : "";
+  sel.disabled = efforts.length === 0;
+}
+
 function renderProviderUI() {
   const cards = document.getElementById("providerCards");
   const defs = [
@@ -609,7 +652,15 @@ function renderProviderUI() {
   const tierIds = { plan: "tierModelPlan", code: "tierModelCode", explore: "tierModelExplore", review: "tierModelReview" };
   for (const [tier, elId] of Object.entries(tierIds)) {
     const sel = document.getElementById(elId);
-    sel.innerHTML = `<option value="">Auto (${tier})</option>` + activeModels.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join("");
+    fillModelSelect(sel, activeModels, `Auto (${tier})`);
+    const effortSel = document.getElementById(elId.replace("Model", "Effort"));
+    // "Auto" model still takes an effort on Claude: every tier default supports it.
+    const autoEfforts = state.selectedProvider === "claude" ? CLAUDE_EFFORTS : [];
+    fillEffortSelect(effortSel, autoEfforts);
+    sel.onchange = () => {
+      const picked = activeModels.find((m) => m.id === sel.value);
+      fillEffortSelect(effortSel, picked ? picked.efforts || [] : autoEfforts);
+    };
   }
 
   const ovGrid = document.getElementById("nodeOverridesGrid");
@@ -620,6 +671,7 @@ function renderProviderUI() {
       <div>
         <select class="ov-provider"><option value="">Default</option><option value="claude">Claude</option><option value="antigravity">Gemini</option></select>
         <select class="ov-model"><option value="">Auto</option></select>
+        <select class="ov-effort" disabled><option value="">Effort: auto</option></select>
       </div>
     </div>
   `).join("");
@@ -627,7 +679,14 @@ function renderProviderUI() {
     sel.addEventListener("change", (e) => {
       const mSel = e.target.parentElement.querySelector(".ov-model");
       const ms = (state.providers[e.target.value] || {}).models || [];
-      mSel.innerHTML = `<option value="">Auto</option>` + ms.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`).join("");
+      const eSel = e.target.parentElement.querySelector(".ov-effort");
+      const autoEfforts = e.target.value === "claude" ? CLAUDE_EFFORTS : [];
+      fillModelSelect(mSel, ms, "Auto");
+      fillEffortSelect(eSel, autoEfforts);
+      mSel.onchange = () => {
+        const picked = ms.find((m) => m.id === mSel.value);
+        fillEffortSelect(eSel, picked ? picked.efforts || [] : autoEfforts);
+      };
     });
   });
 
@@ -635,6 +694,49 @@ function renderProviderUI() {
   document.getElementById("claudeCliHint").textContent = readyNames.length
     ? `✓ Ready providers: ${readyNames.join(", ")}`
     : "No live CLI ready — Simulation & Hooks modes work immediately.";
+}
+
+// Refill the New Run form from the latest run, so a reload doesn't lose the setup.
+// Execution mode is deliberately not restored: it always starts on Live.
+async function restoreLastRunForm() {
+  const latest = ((await api("/api/runs")).runs || [])[0];
+  if (!latest) return;
+  const run = await api(`/api/runs/${latest.id}`);
+  const set = (id, value) => {
+    if (value) document.getElementById(id).value = value;
+  };
+  set("inputRunTitle", run.title);
+  set("inputRepoPath", run.repo_path);
+  set("inputTestCommand", run.test_command);
+  set("inputBudget", run.budget_usd);
+  set("inputIntent", run.intent_text);
+  if (state.providers[run.provider]?.ready) {
+    state.selectedProvider = run.provider;
+    renderProviderUI();
+  }
+  // A model that is no longer listed leaves the select on Auto.
+  const pick = (modelSel, effortSel, saved) => {
+    const [model, effort = ""] = String(saved || "").split("@");
+    if ([...modelSel.options].some((o) => o.value === model)) modelSel.value = model;
+    modelSel.onchange?.();
+    if ([...effortSel.options].some((o) => o.value === effort)) effortSel.value = effort;
+  };
+  for (const tier of ["Plan", "Code", "Explore", "Review"]) {
+    pick(
+      document.getElementById(`tierModel${tier}`),
+      document.getElementById(`tierEffort${tier}`),
+      (run.tier_models || {})[tier.toLowerCase()],
+    );
+  }
+  for (const row of document.querySelectorAll(".override-row")) {
+    const saved = (run.node_overrides || {})[row.dataset.nodeId];
+    if (!saved) continue;
+    const provSel = row.querySelector(".ov-provider");
+    provSel.value = saved.provider || "";
+    provSel.dispatchEvent(new Event("change"));
+    pick(row.querySelector(".ov-model"), row.querySelector(".ov-effort"), saved.model);
+    document.querySelector(".overrides-box").open = true;
+  }
 }
 
 async function init() {
@@ -653,6 +755,7 @@ async function init() {
   document.getElementById("inputRepoPath").value = health.project_root || "";
   document.getElementById("inputHookRepoPath").value = health.project_root || "";
   renderProviderUI();
+  await restoreLastRunForm();
 
   renderNodes();
   renderInspector();

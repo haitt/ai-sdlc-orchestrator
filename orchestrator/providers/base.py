@@ -63,6 +63,13 @@ class ModelInfo:
     id: str
     label: str
     tier: str | None = None
+    efforts: list[str] = field(default_factory=list)  # empty: no separate effort setting
+
+
+def split_effort(model: str) -> tuple[str, str]:
+    """`model@effort` -> (model, effort); either part may be empty."""
+    name, _, effort = model.partition("@")
+    return name, effort
 
 
 @dataclass
